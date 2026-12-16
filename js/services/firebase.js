@@ -42,6 +42,8 @@ const firebaseConfig = {
   authDomain: 'gestao-gn.firebaseapp.com',
   projectId: 'gestao-gn',
   storageBucket: 'gestao-gn.firebasestorage.app',
+  // Necessário para o push (Firebase Cloud Messaging).
+  messagingSenderId: '443510448711',
   appId: '1:443510448711:web:a615ebd9cf2ec549e60762',
 };
 

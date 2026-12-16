@@ -38,7 +38,12 @@ function drawSettings() {
     : html`${icon('shield', 18)} Adicionar email de recuperação`);
   const p = session.profile || {};
   const notif = byId('switch-notifications');
-  if (notif) notif.checked = !!p.allowNotifications && estadoNotificacoes() === 'ok';
+  // Só aparece ligado quando o telemóvel já deu autorização (senão o toque seguinte desligava em vez de pedir).
+  const permissao = 'Notification' in window ? Notification.permission : 'sem-suporte';
+  if (notif) notif.checked = !!p.allowNotifications && estadoNotificacoes() === 'ok' && permissao === 'granted';
+  const PERM = { granted: 'autorizadas', denied: 'bloqueadas no telemóvel', default: 'ainda não pedidas', 'sem-suporte': 'sem suporte neste browser' };
+  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+  setText('notif-estado', `Estado: ${PERM[permissao] || permissao} · ${standalone ? 'app do ecrã principal' : 'browser'} · push ${pushAtivoAqui() ? 'ativo neste aparelho' : 'não ativo neste aparelho'}`);
   const hint = byId('notif-hint');
   if (hint) {
     const msg = MENSAGENS_NOTIF[estadoNotificacoes()]
@@ -103,6 +108,7 @@ export default {
             <label class="switch"><input type="checkbox" id="switch-notifications" data-change="settings:notifications"><span class="switch__track"></span></label>
           </div>
           <p class="muted setting-hint" id="notif-hint" hidden></p>
+          <p class="muted small setting-hint" id="notif-estado"></p>
           <button class="btn btn--small btn--glass pressable" data-action="settings:test-push">${icon('bell', 14)} Enviar notificação de teste</button>
         </div>
         <div class="card glass">

@@ -878,6 +878,8 @@ export default {
       try {
         const { id, ...dados } = atual;
         await addDoc(sharedCol(COLECAO), { ...dados, criadoPor: session.uid, criadoEm: Date.now() });
+        // A Despensa junta os produtos sozinha (js/modules/despensa).
+        emit('fatura:guardada', dados);
         aprenderLoja(dados);
         aprenderNomes(dados);
         ultimoFicheiro = null;

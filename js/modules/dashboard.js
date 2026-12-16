@@ -13,6 +13,9 @@ import finances, { pendingBills } from './finances.js';
 import { garageAlerts } from './garage.js';
 import { farmaciaAlertas } from './farmacia/index.js';
 import { tripState } from './trips/store.js';
+import { agendaAlertas } from './calendario/index.js';
+import { docsAlertas } from './docs-casa.js';
+import { despensaAlertas } from './despensa/index.js';
 
 const scope = createScope();
 let jantar = null;
@@ -94,7 +97,9 @@ function collectReminders() {
     const days = daysBetween(todayISO(), next.dataInicio);
     if (days <= 30) items.push({ fonte: 'Viagens', icon: 'map', tom: 'sky', titulo: next.nome || next.destino || 'Próxima viagem', quando: countdownLabel(days), peso: days, page: 'menu-viagens' });
   }
-  return items.sort((a, b) => a.peso - b.peso).slice(0, 5);
+  // Calendário (próximos 7 dias), documentos a vencer (30 dias) e validades da despensa (3 dias).
+  [agendaAlertas, docsAlertas, despensaAlertas].forEach((fn) => { try { items.push(...fn()); } catch { /* módulo ainda a arrancar */ } });
+  return items.sort((a, b) => a.peso - b.peso).slice(0, 6);
 }
 
 function drawReminders() {

@@ -13,6 +13,9 @@ import { createRecordList } from '../components/record-list.js';
 import { tabsTpl } from '../components/tabs.js';
 import { configurarExtrato, extratoModal, extratoActions } from './extrato/index.js';
 import { configurarFatura, faturaModal, faturaActions } from './fatura-despesa/index.js';
+import { avisosOrcamento } from '../core/orcamento.js';
+import { notifyUser } from '../services/notifications.js';
+import { getDoc } from '../services/firebase.js';
 
 const scope = createScope();
 
@@ -79,8 +82,32 @@ const expenses = createRecordList({
       <span class="record__meta">${e.tipo === 'acerto' && e.para ? `${memberName(e.pagoPor)} pagou a ${memberName(e.para)}` : `${memberName(e.pagoPor)} pagou`}${e.divisao === 'pagador' ? ' · pessoal' : e.divisao === 'outro' && e.tipo !== 'acerto' ? ' · adiantado' : ''}${e.entre?.length && e.divisao !== 'pagador' ? ` · entre ${e.entre.map((u) => memberName(u)).join(', ')}` : ''}${e.combustivel?.litros ? ` · ${String(e.combustivel.litros).replace('.', ',')} L` : ''}${e.fatura ? ' · fatura' : ''}</span>
     </span>
     <span class="record__value">${money(e.valor)}</span>`,
-  onChange: () => drawSummary(),
+  onChange: () => { drawSummary(); verificarOrcamento(); },
 });
+
+// ---------- Alertas do orçamento (80% e 100%) ----------
+// O primeiro telemóvel a ver que se passou um nível avisa todas as pessoas do grupo; a marca fica em
+// config/orcamento (avisos), por isso ninguém recebe o mesmo aviso duas vezes.
+let verificarTimer = null;
+let orcamentoCarregado = false;
+function verificarOrcamento() {
+  clearTimeout(verificarTimer);
+  verificarTimer = setTimeout(async () => {
+    if (!orcamentoCarregado || !Object.keys(budget).length) return;
+    const ym = todayISO().slice(0, 7);
+    const nomes = Object.fromEntries(CATEGORIES.map((c) => [c.value, c.label]));
+    let avisados = {};
+    try { const s = await getDoc(sharedDoc('config', 'orcamento')); avisados = s.exists() ? s.data().avisos || {} : {}; } catch { return; }
+    const novos = avisosOrcamento(expenses.items(), budget, ym, avisados, nomes);
+    if (!novos.length) return;
+    await setDoc(sharedDoc('config', 'orcamento'), { avisos: Object.fromEntries(novos.map((a) => [a.chave, Date.now()])) }, { merge: true }).catch(() => {});
+    const pessoas = session.members.length ? session.members.map((m) => m.uid) : [session.uid];
+    for (const a of novos) {
+      pessoas.forEach((uid) => notifyUser(uid, a.texto, { page: 'menu-financas' }).catch(() => {}));
+      toast(a.texto, a.nivel >= 100 ? 'error' : 'info', 5000);
+    }
+  }, 1200);
+}
 
 const bills = createRecordList({
   key: 'contas_fixas',
@@ -163,6 +190,11 @@ function drawSummary() {
     ? html`<p class="muted small">Cria ou entra num grupo em "Grupos" para dividirem despesas.</p>`
     : balanceTpl(balances(all, memberUids())));
 
+  const limiteTotal = Number(budget.total) || 0;
+  const gastoMes = sum(monthItems);
+  render('fin-total-budget', limiteTotal ? html`
+    <div class="progress ${gastoMes > limiteTotal ? 'progress--over' : gastoMes >= limiteTotal * 0.8 ? 'progress--warn' : ''}"><span style="width:${Math.min(100, (gastoMes / limiteTotal) * 100).toFixed(1)}%"></span></div>
+    <span class="muted small">${Math.round((gastoMes / limiteTotal) * 100)}% do orçamento de ${money(limiteTotal)}</span>` : '');
   const totals = totalsByCategory(all, ym());
   const rows = CATEGORIES.filter((c) => totals[c.value] || budget[c.value]).map((c) => {
     const spent = totals[c.value] || 0;
@@ -188,7 +220,11 @@ const importarTpl = () => html`
 
 function budgetModal() {
   return modalTemplate('fin-budget-modal', 'Orçamento mensal', html`
-    <p class="muted small">Limite por categoria. Deixa em branco para não definir.</p>
+    <p class="muted small">Limite por mês. Deixa em branco para não definir. Avisamos todos do grupo aos 80% e aos 100%.</p>
+    <div class="field field--inline">
+      <label class="field__label" for="fin-budget-total">${icon('wallet', 16)} <strong>Total do mês</strong></label>
+      <input type="number" step="1" inputmode="decimal" id="fin-budget-total" class="input input--small" placeholder="—">
+    </div>
     ${CATEGORIES.map((c) => html`
       <div class="field field--inline">
         <label class="field__label" for="fin-budget-${c.value}">${icon(c.icon, 16)} ${c.label}</label>
@@ -219,6 +255,7 @@ export default {
           <span class="eyebrow">Gasto este mês</span>
           <span class="fin-hero__total" id="fin-total">0,00 €</span>
           <span class="muted small" id="fin-count"></span>
+          <div class="fin-hero__budget" id="fin-total-budget"></div>
         </div>
         <div class="card glass">
           <h3 class="card__title">${icon('users', 18)} Quem deve a quem</h3>
@@ -284,12 +321,16 @@ export default {
     },
     'fin:budget': () => {
       CATEGORIES.forEach((c) => { const el = byId(`fin-budget-${c.value}`); if (el) el.value = budget[c.value] || ''; });
+      byId('fin-budget-total').value = budget.total || '';
       openModal('fin-budget-modal');
     },
     'fin:budget-save': async () => {
       const next = {};
       CATEGORIES.forEach((c) => { const v = Number(byId(`fin-budget-${c.value}`).value); if (v > 0) next[c.value] = v; });
-      await setDoc(sharedDoc('config', 'orcamento'), { limites: next });
+      const tot = Number(byId('fin-budget-total').value);
+      if (tot > 0) next.total = tot;
+      // merge: mantém os avisos já enviados (não repetir o aviso dos 80% ao mudar o orçamento).
+      await setDoc(sharedDoc('config', 'orcamento'), { limites: next }, { mergeFields: ['limites'] });
       closeModal('fin-budget-modal');
       toast('Orçamento guardado');
     },
@@ -298,7 +339,13 @@ export default {
     month = todayISO().slice(0, 7);
     expenses.subscribe(scope);
     bills.subscribe(scope);
-    scope.add(onSnapshot(sharedDoc('config', 'orcamento'), (s) => { budget = s.exists() ? s.data().limites || {} : {}; drawSummary(); }));
+    orcamentoCarregado = false;
+    scope.add(onSnapshot(sharedDoc('config', 'orcamento'), (s) => {
+      budget = s.exists() ? s.data().limites || {} : {};
+      orcamentoCarregado = true;
+      drawSummary();
+      verificarOrcamento();
+    }));
     scope.add(on('household:update', drawSummary));
     scope.add(onSnapshot(sharedDoc('config', 'categorias_extrato'), (s) => {
       categoriasAprendidas = s.exists() ? s.data().regras || {} : {};
@@ -327,7 +374,7 @@ export default {
       },
     });
   },
-  stop() { scope.clear(); },
+  stop() { scope.clear(); clearTimeout(verificarTimer); },
   expenses,
   bills,
 };

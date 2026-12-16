@@ -3,7 +3,7 @@
 // modo cozinhar e importação a partir de sites de receitas.
 import { html, raw, esc, render, byId, emptyState } from '../core/dom.js';
 import { icon } from '../core/icons.js';
-import { createScope, session } from '../core/state.js';
+import { createScope, session, emit } from '../core/state.js';
 import { navigate, back, currentPage, refreshHeader } from '../core/router.js';
 import { modalTemplate, openModal, closeModal, toast, confirmDialog, promptDialog, withLoading, withProgress, showImage } from '../core/ui.js';
 import { toISODate } from '../core/dates.js';
@@ -781,6 +781,8 @@ export default {
       keepAwake(false);
       await updateDoc(sharedDoc(RECIPES, currentId), { ultimaVez: Date.now() });
       toast('Bom apetite!');
+      // A Despensa propõe tirar os ingredientes usados (js/modules/despensa).
+      emit('receita:cozinhada', { receita: current(), fator: scale });
     },
     'rc:recipe-menu': async () => {
       const r = current();

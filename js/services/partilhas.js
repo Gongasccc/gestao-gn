@@ -2,6 +2,7 @@
 // partilhas/{sid}: { page, nome, ownerUid, membros_uids, inviteCode } com as coleções dessa página.
 // O grupo (ou o espaço pessoal) guarda a ligação página -> { sid, code, nome } e a partir daí
 // essa página lê e grava na partilha. Nada é apagado: ao criar copia-se, ao sair copia-se de volta.
+import { lerPerfilPublico } from './perfil-publico.js';
 import {
   db, APP_ID, doc, collection, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch,
   arrayUnion, arrayRemove, serverTimestamp, deleteField,
@@ -135,8 +136,8 @@ export async function novoCodigoPartilha(page) {
 export async function membrosPartilha(sid) {
   const s = await getDoc(partilhaDoc(sid));
   const uids = s.exists() ? s.data().membros_uids || [] : [];
-  const perfis = await Promise.all(uids.map((u) => getDoc(profileDoc(u)).catch(() => null)));
-  return perfis.map((p, i) => ({ uid: uids[i], name: p?.data()?.username || 'Utilizador', avatar: p?.data()?.avatarUrl || '' }));
+  const perfis = await Promise.all(uids.map((u) => lerPerfilPublico(u).catch(() => null)));
+  return perfis.map((p, i) => ({ uid: uids[i], name: p?.username || 'Utilizador', avatar: p?.avatarUrl || '' }));
 }
 
 /**

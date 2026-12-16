@@ -1,6 +1,7 @@
 // Grupos (households): família, amigos, casal ou casa partilhada. Cada pessoa pode estar em vários
 // e escolhe o ativo. O antigo casal é simplesmente um grupo do tipo 'casal'.
 // artifacts/{APP_ID}/households/{hid} com subcoleções por funcionalidade (tarefas, finanças, ...).
+import { lerPerfilPublico } from './perfil-publico.js';
 import {
   db, doc, getDoc, setDoc, updateDoc, getDocs, deleteDoc, onSnapshot, writeBatch,
   arrayUnion, arrayRemove, serverTimestamp,
@@ -28,11 +29,11 @@ function newCode(len = 6) {
 }
 
 async function loadMembers(uids) {
-  const snaps = await Promise.all(uids.map((uid) => getDoc(profileDoc(uid)).catch(() => null)));
-  return snaps.map((s, i) => {
-    const p = s?.exists() ? s.data() : {};
-    return { uid: uids[i], name: p.username || 'Utilizador', avatar: p.avatarUrl || '' };
-  });
+  // Dos outros só se lê o cartão público (nome e foto); o meu vem da sessão.
+  const perfis = await Promise.all(uids.map((uid) => (uid === session.uid
+    ? { username: session.name, avatarUrl: session.avatar }
+    : lerPerfilPublico(uid).catch(() => null))));
+  return perfis.map((p, i) => ({ uid: uids[i], name: p?.username || 'Utilizador', avatar: p?.avatarUrl || '' }));
 }
 
 /** Lê o nome, o tipo e o número de membros de cada grupo meu (para o seletor de grupos). */

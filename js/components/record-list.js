@@ -44,7 +44,9 @@ export function createRecordList(cfg) {
       case 'select':
       case 'member': {
         const opts = f.type === 'member' ? memberOptions(f.both !== false) : (typeof f.options === 'function' ? f.options() : f.options);
-        return html`<div class="field">${label}<select id="${id}" class="input">${opts.map((o) => html`<option value="${o.value}" ${String(o.value) === String(v) ? 'selected' : ''}>${o.label}</option>`)}</select></div>`;
+        const opt = (o) => html`<option value="${o.value}" ${String(o.value) === String(v) ? 'selected' : ''}>${o.label}</option>`;
+        // Opções agrupadas: [{ group: 'Casa', options: [...] }] (ex.: categoria › subcategoria).
+        return html`<div class="field">${label}<select id="${id}" class="input">${opts.map((o) => (o.group ? html`<optgroup label="${o.group}">${o.options.map(opt)}</optgroup>` : opt(o)))}</select>${f.hint ? html`<span class="field__hint">${f.hint}</span>` : ''}</div>`;
       }
       case 'members': {
         if (session.members.length < 2) return '';
@@ -116,7 +118,8 @@ export function createRecordList(cfg) {
     state.editing = rec;
     state.ficheiros = {};
     byId(ids.title).textContent = rec ? (cfg.editTitle || 'Editar') : (cfg.addTitle || 'Adicionar');
-    render(ids.form, cfg.fields.map((f) => fieldTpl(f, rec ? rec[f.name] : prefill[f.name])));
+    // f.get(rec): valor de um campo que não é guardado tal e qual (ex.: "categoria/subcategoria").
+    render(ids.form, cfg.fields.map((f) => fieldTpl(f, rec ? (f.get ? f.get(rec) : rec[f.name]) : prefill[f.name])));
     cfg.fields.filter((f) => f.type === 'photo').forEach((f) => setPhoto(fieldId(f.name), rec?.[f.name] || ''));
     byId(ids.del).hidden = !rec;
     openModal(ids.modal);
@@ -124,6 +127,8 @@ export function createRecordList(cfg) {
 
   async function save(btn) {
     const data = readForm();
+    const antes = state.editing;
+    let guardado = null;
     const missing = cfg.fields.find((f) => f.required && (data[f.name] === '' || data[f.name] == null));
     if (missing) return toast(`Preenche "${missing.label}".`, 'error');
     let falhou = false;
@@ -150,6 +155,7 @@ export function createRecordList(cfg) {
       const payload = cfg.beforeSave ? cfg.beforeSave(data, state.editing) : data;
       if (state.editing) await updateDoc(cfg.docRef(state.editing.id), payload);
       else await addDoc(cfg.col(), { ...payload, createdBy: session.uid, timestamp: Date.now() });
+      guardado = payload;
     });
     if (falhou) return;
     // Atividade recente do grupo (ex.: "registou a despesa Jantar · 24,00 €").
@@ -158,7 +164,10 @@ export function createRecordList(cfg) {
       if (a) registarAtividade(a.texto ?? a, typeof a === 'object' ? a : {});
     }
     closeModal(ids.modal);
-    toast(state.editing ? 'Alterações guardadas' : (cfg.addedToast || 'Adicionado'));
+    if (!guardado) return;
+    // afterSave pode mostrar a sua própria mensagem (ex.: "também mudei 4 despesas da mesma loja").
+    const msg = cfg.afterSave ? await Promise.resolve().then(() => cfg.afterSave(guardado, antes)).catch((e) => { console.warn('[record-list] afterSave', e); return null; }) : null;
+    toast(msg || (antes ? 'Alterações guardadas' : (cfg.addedToast || 'Adicionado')));
   }
 
   async function remove() {

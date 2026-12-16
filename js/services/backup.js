@@ -17,7 +17,7 @@ export const COLECOES_ESPACO = {
 };
 /** Documentos de configuração (cada um pode viver numa página partilhada diferente). */
 export const CONFIG_DOCS = ['orcamento', 'categorias_extrato', 'produtos', 'lojas_nif', 'lista_compras', 'despensa'];
-export const COLECOES_PESSOAIS = { friends: [] };
+export const COLECOES_PESSOAIS = { friends: [], investimentos: [] };
 const SUB_VIAGEM = ['timeline', 'plano', 'despesas'];
 
 async function lerColecao(ref, subs, caminho, saida) {

@@ -30,6 +30,7 @@ export const MENU = [
   { group: 'casa', page: 'menu-receitas', label: 'Livro de Receitas', icon: 'book', library: true },
   { group: 'gestao', page: 'menu-tarefas', label: 'Tarefas', icon: 'check', library: true, sidebar: false },
   { group: 'gestao', page: 'menu-financas', label: 'Finanças', icon: 'wallet', library: true },
+  { group: 'gestao', page: 'menu-investimentos', label: 'Investimentos', icon: 'trendUp', library: true },
   { group: 'gestao', page: 'menu-carros', label: 'Garagem', icon: 'car', library: true },
   { group: 'gestao', page: 'menu-farmacia', label: 'Farmácia', icon: 'pill', library: true },
   { group: 'gestao', page: 'menu-docs-casa', label: 'Documentos da casa', icon: 'file', library: true },

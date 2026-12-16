@@ -10,33 +10,28 @@ import { avatar } from '../components/avatar.js';
 import { addDoc, updateDoc, setDoc, onSnapshot, arrayUnion, arrayRemove } from '../services/firebase.js';
 import { sharedCol, sharedDoc } from '../services/paths.js';
 import { createRecordList } from '../components/record-list.js';
-import { tabsTpl } from '../components/tabs.js';
+import { tabsTpl, selectTab } from '../components/tabs.js';
 import { configurarExtrato, extratoModal, extratoActions } from './extrato/index.js';
 import { configurarFatura, faturaModal, faturaActions } from './fatura-despesa/index.js';
 import { avisosOrcamento } from '../core/orcamento.js';
 import { notifyUser } from '../services/notifications.js';
 import { getDoc } from '../services/firebase.js';
+import { CATEGORIAS, categoriaDe, separar, juntar, rotulo, opcoesAgrupadas, classificar } from './financas/categorias.js';
+import { propagarAlteracao, chaveDaDespesa } from './financas/propagar.js';
+import { analiseTpl, analiseActions, configurarAnalise, desenharAnalise } from './financas/analise-ui.js';
+import { writeBatch, db } from '../services/firebase.js';
 
 const scope = createScope();
 
-export const CATEGORIES = [
-  { value: 'casa', label: 'Casa', icon: 'home' },
-  { value: 'supermercado', label: 'Supermercado', icon: 'cart' },
-  { value: 'restaurante', label: 'Restaurantes', icon: 'restaurant' },
-  { value: 'contas', label: 'Contas (luz, água…)', icon: 'bolt' },
-  { value: 'transportes', label: 'Transportes', icon: 'fuel' },
-  { value: 'saude', label: 'Saúde', icon: 'pill' },
-  { value: 'lazer', label: 'Lazer', icon: 'play' },
-  { value: 'compras', label: 'Compras', icon: 'bag' },
-  { value: 'viagens', label: 'Viagens', icon: 'map' },
-  { value: 'outros', label: 'Outros', icon: 'coin' },
-];
-const cat = (v) => CATEGORIES.find((c) => c.value === v) || CATEGORIES[CATEGORIES.length - 1];
+// Categorias e subcategorias: ver financas/categorias.js.
+export const CATEGORIES = CATEGORIAS.map(({ value, label, icon: ic }) => ({ value, label, icon: ic }));
+const cat = (v) => categoriaDe(v);
 
 let month = todayISO().slice(0, 7);
 let budget = {};
 let categoriasAprendidas = {};
 let nomesAprendidos = {};
+let filtroCat = null; // { categoria, subcategoria } — filtro da lista de despesas (vem da Análise)
 
 const ym = () => month;
 const monthLabel = (m) => capitalize(new Date(`${m}-01T12:00`).toLocaleDateString('pt-PT', { month: 'long', year: 'numeric' }));
@@ -57,7 +52,11 @@ const expenses = createRecordList({
   fields: [
     { name: 'descricao', label: 'Descrição', placeholder: 'ex: Jantar fora', required: true },
     { name: 'valor', label: 'Valor (€)', type: 'money', required: true },
-    { name: 'categoria', label: 'Categoria', type: 'select', options: CATEGORIES },
+    {
+      name: 'cat', label: 'Categoria', type: 'select', options: opcoesAgrupadas, default: 'outros',
+      get: (e) => juntar(e.categoria || 'outros', e.subcategoria || ''),
+      hint: 'Ao mudar a categoria, mudo também as outras despesas da mesma loja.',
+    },
     { name: 'pagoPor', label: 'Quem pagou', type: 'member', both: false, default: () => session.uid },
     {
       name: 'divisao',
@@ -72,14 +71,27 @@ const expenses = createRecordList({
     { name: 'entre', label: 'Dividir entre', type: 'members', hint: 'Desmarca quem não participou (ex.: o jantar em que a Ana não foi).' },
     { name: 'data', label: 'Data', type: 'date', default: todayISO },
   ],
-  filter: (e) => String(e.data || '').startsWith(ym()),
+  filter: (e) => String(e.data || '').startsWith(ym())
+    && (!filtroCat || ((e.categoria || 'outros') === filtroCat.categoria && (!filtroCat.subcategoria || (e.subcategoria || '') === filtroCat.subcategoria))),
+  beforeSave: (data, antes) => {
+    const { cat: escolhida, ...resto } = data;
+    let { categoria, subcategoria } = separar(escolhida);
+    // Despesa nova sem categoria: tenta pelas lojas que já conheces e pelas palavras-chave.
+    if (!antes && categoria === 'outros' && !subcategoria) {
+      const chave = chaveDaDespesa(resto);
+      const palpite = categoriasAprendidas[chave] ? separar(categoriasAprendidas[chave]) : classificar(resto.descricao);
+      ({ categoria, subcategoria } = palpite);
+    }
+    return { ...resto, categoria, subcategoria };
+  },
+  afterSave: (depois, antes) => (antes ? propagar(antes, depois) : null),
   sort: (a, b) => String(b.data).localeCompare(String(a.data)) || (b.timestamp || 0) - (a.timestamp || 0),
   group: (e) => isoToShort(e.data),
   item: (e) => html`
     <span class="record__icon ${e.tipo === 'acerto' ? 'record__icon--green' : ''}">${icon(e.tipo === 'acerto' ? 'check' : cat(e.categoria).icon, 18)}</span>
     <span class="record__main">
       <span class="record__title">${e.descricao}</span>
-      <span class="record__meta">${e.tipo === 'acerto' && e.para ? `${memberName(e.pagoPor)} pagou a ${memberName(e.para)}` : `${memberName(e.pagoPor)} pagou`}${e.divisao === 'pagador' ? ' · pessoal' : e.divisao === 'outro' && e.tipo !== 'acerto' ? ' · adiantado' : ''}${e.entre?.length && e.divisao !== 'pagador' ? ` · entre ${e.entre.map((u) => memberName(u)).join(', ')}` : ''}${e.combustivel?.litros ? ` · ${String(e.combustivel.litros).replace('.', ',')} L` : ''}${e.fatura ? ' · fatura' : ''}</span>
+      <span class="record__meta">${e.tipo !== 'acerto' ? rotulo(e.categoria, e.subcategoria) : ''}${session.members.length < 2 ? '' : `${e.tipo !== 'acerto' ? ' · ' : ''}${e.tipo === 'acerto' && e.para ? `${memberName(e.pagoPor)} pagou a ${memberName(e.para)}` : `${memberName(e.pagoPor)} pagou`}${e.divisao === 'pagador' ? ' · pessoal' : e.divisao === 'outro' && e.tipo !== 'acerto' ? ' · adiantado' : ''}${e.entre?.length && e.divisao !== 'pagador' ? ` · entre ${e.entre.map((u) => memberName(u)).join(', ')}` : ''}`}${e.combustivel?.litros ? ` · ${String(e.combustivel.litros).replace('.', ',')} L` : ''}${e.fatura ? ' · fatura' : ''}</span>
     </span>
     <span class="record__value">${money(e.valor)}</span>`,
   onChange: () => { drawSummary(); verificarOrcamento(); },
@@ -107,6 +119,32 @@ function verificarOrcamento() {
       toast(a.texto, a.nivel >= 100 ? 'error' : 'info', 5000);
     }
   }, 1200);
+}
+
+/**
+ * Mudaste a categoria ou o nome de uma despesa: aplica o mesmo às outras da mesma loja
+ * e guarda a regra para os próximos extratos. Devolve a mensagem a mostrar.
+ */
+async function propagar(antes, depois) {
+  const r = propagarAlteracao(expenses.items(), antes, depois);
+  if (!r.regra && !r.nome) return null;
+  for (let i = 0; i < r.atualizacoes.length; i += 450) {
+    const lote = writeBatch(db);
+    r.atualizacoes.slice(i, i + 450).forEach((u) => lote.update(sharedDoc('despesas', u.id), u.campos));
+    await lote.commit();
+  }
+  if (!antes.chave && r.chave) await updateDoc(sharedDoc('despesas', antes.id), { chave: r.chave });
+  await setDoc(sharedDoc('config', 'categorias_extrato'), {
+    ...(r.regra ? { regras: { [r.chave]: r.regra } } : {}),
+    ...(r.nome ? { nomes: { [r.chave]: r.nome } } : {}),
+  }, { merge: true });
+  const n = r.atualizacoes.length;
+  return n ? `Guardado. Também atualizei ${n} despesa(s) da mesma loja.` : 'Guardado. Vou lembrar-me disto nos próximos extratos.';
+}
+
+function desenharFiltro() {
+  render('fin-filtro', filtroCat ? html`
+    <button class="chip chip--accent pressable fin-filtro" data-action="fin:filtro-limpar">${icon(cat(filtroCat.categoria).icon, 14)} ${rotulo(filtroCat.categoria, filtroCat.subcategoria)} ${icon('close', 12)}</button>` : '');
 }
 
 const bills = createRecordList({
@@ -210,6 +248,7 @@ function drawSummary() {
 
   const pend = pendingBills(bills.items());
   setText('fin-bills-pending', pend.length ? `${pend.length} por pagar (${money(sum(pend))})` : 'Todas pagas');
+  desenharAnalise();
 }
 
 const importarTpl = () => html`
@@ -249,7 +288,7 @@ export default {
         <span id="fin-month" class="month-switch__label"></span>
         <button class="icon-btn glass-chip pressable" data-action="fin:month" data-step="1" aria-label="Mês seguinte">${icon('chevronRight', 18)}</button>
       </div>
-      ${tabsTpl('fin', [{ id: 'resumo', label: 'Resumo' }, { id: 'despesas', label: 'Despesas' }, { id: 'contas', label: 'Contas fixas' }])}
+      ${tabsTpl('fin', [{ id: 'resumo', label: 'Resumo' }, { id: 'analise', label: 'Análise' }, { id: 'despesas', label: 'Despesas' }, { id: 'contas', label: 'Contas' }])}
       <div data-tab-panel="fin:resumo">
         <div class="card glass fin-hero">
           <span class="eyebrow">Gasto este mês</span>
@@ -274,26 +313,33 @@ export default {
         ${expenses.addButton('Registar despesa')}
         ${importarTpl()}
       </div>
+      <div data-tab-panel="fin:analise" hidden>
+        ${analiseTpl()}
+      </div>
       <div data-tab-panel="fin:despesas" hidden>
         ${expenses.addButton('Registar despesa')}
         ${importarTpl()}
+        <div id="fin-filtro" class="fin-filtro-wrap"></div>
         ${expenses.template()}
       </div>
       <div data-tab-panel="fin:contas" hidden>
         ${bills.addButton('Adicionar conta fixa')}
         ${bills.template()}
       </div>`,
-    onEnter: () => { drawSummary(); expenses.draw(); bills.draw(); },
+    onEnter: () => { drawSummary(); desenharFiltro(); expenses.draw(); bills.draw(); },
   }],
   modals: () => html`${expenses.modals()}${bills.modals()}${budgetModal()}${extratoModal()}${faturaModal()}`,
   actions: {
     ...extratoActions,
     ...faturaActions,
+    ...analiseActions,
     'fin:month': ({ data }) => {
       month = shiftMonth(month, Number(data.step));
       expenses.draw();
       bills.draw();
+      drawSummary(); // antes o resumo ficava com o mês anterior
     },
+    'fin:filtro-limpar': () => { filtroCat = null; desenharFiltro(); expenses.draw(); },
     'fin:bill-toggle': async ({ data }) => {
       const b = bills.items().find((x) => x.id === data.id);
       if (!b) return;
@@ -301,8 +347,11 @@ export default {
       await updateDoc(sharedDoc('contas_fixas', b.id), { pagoMeses: paid ? arrayRemove(ym()) : arrayUnion(ym()) });
       if (!paid && b.valor) {
         const day = billDueDate(b);
+        const categoria = b.categoria || 'contas';
+        const palpite = categoriasAprendidas[chaveDaDespesa({ descricao: b.nome })] ? separar(categoriasAprendidas[chaveDaDespesa({ descricao: b.nome })]) : classificar(b.nome);
         await addDoc(sharedCol('despesas'), {
-          descricao: b.nome, valor: Number(b.valor), categoria: b.categoria || 'contas', pagoPor: b.pagoPor || session.uid,
+          descricao: b.nome, valor: Number(b.valor), categoria, subcategoria: palpite.categoria === categoria ? palpite.subcategoria : '',
+          pagoPor: b.pagoPor || session.uid,
           divisao: 'metade', entre: b.entre || [], data: `${ym()}-${pad2(day.getDate())}`, contaFixaId: b.id, createdBy: session.uid, timestamp: Date.now(),
         });
         toast(`${b.nome} marcada como paga e registada nas despesas`);
@@ -351,6 +400,13 @@ export default {
       categoriasAprendidas = s.exists() ? s.data().regras || {} : {};
       nomesAprendidos = s.exists() ? s.data().nomes || {} : {};
     }));
+    configurarAnalise({
+      despesas: () => expenses.items(),
+      mes: () => month,
+      irParaMes: (m) => { month = m; expenses.draw(); bills.draw(); drawSummary(); },
+      filtrar: (f) => { filtroCat = f; desenharFiltro(); expenses.draw(); selectTab('fin', 'despesas'); },
+      orcamento: () => budget,
+    });
     configurarFatura({
       categorias: CATEGORIES,
       despesas: () => expenses.items(),

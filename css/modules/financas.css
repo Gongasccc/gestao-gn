@@ -130,3 +130,40 @@
 .gl-legenda__ref { border-top: 1.5px dashed var(--text-muted); }
 .gl-vazio { margin: 6px 0 0; }
 .gl-area [hidden] { display: none; }
+
+/* ---------- Arrastar para a esquerda para apagar (record-list com swipe) ---------- */
+.swipe { position: relative; border-radius: var(--radius-md); overflow: hidden; isolation: isolate; }
+.swipe > .record { position: relative; z-index: 1; margin: 0 !important; touch-action: pan-y; transition: transform var(--dur) var(--ease-out); background: var(--bg-elevated); }
+.swipe.is-a-arrastar > .record { transition: none; }
+.swipe__apagar {
+  position: absolute; inset: 0 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  padding-right: 22px; border: 0; background: var(--red); color: #fff; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; z-index: 0;
+}
+.swipe__apagar span { width: 52px; text-align: left; }
+.swipe.is-longo .swipe__apagar { justify-content: center; padding-right: 0; }
+.swipe.is-a-sair { transition: opacity var(--dur) var(--ease-out); opacity: .4; }
+.fin-mov-vista { align-items: center; margin-bottom: 10px; }
+.fin-mov-dica { margin-left: auto; }
+@media (hover: hover) and (pointer: fine) { .fin-mov-dica { display: none; } }
+.fin-entrada__valor { color: var(--green); }
+
+/* Revisão do extrato: entradas */
+.ext-linha.is-entrada .ext-linha__nome { color: var(--text); }
+.ext-valor--entrada { color: var(--green); }
+.ext-linha__acoes { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ext-linha__acoes .ext-linha__cat { flex: 1; min-width: 150px; }
+.ext-tipo { flex: none; }
+.ext-aviso { display: flex; gap: 6px; align-items: flex-start; color: var(--amber); margin-top: 4px; }
+
+/* Entrou e saiu */
+.fa-balanco__linha { display: grid; grid-template-columns: 56px 1fr auto; gap: 10px; align-items: center; padding: 5px 0; font-size: 13.5px; }
+.fa-balanco__linha strong { font-variant-numeric: tabular-nums; }
+.fa-barra--entrou > i { background: var(--accent); }
+.fa-barra--saiu > i { background: rgba(var(--accent-rgb), .4); }
+.fa-balanco__res { display: flex; gap: 6px; align-items: center; font-weight: 600; margin: 8px 0 2px; font-size: 14px; }
+.fa-balanco__res.is-pos { color: var(--green); }
+.fa-balanco__res.is-neg { color: var(--amber); }
+.fa-balanco--vazio { padding: 14px 16px; }
+
+.toast--acao { pointer-events: auto; }
+.toast__acao { margin-left: auto; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; padding: 4px 6px; }

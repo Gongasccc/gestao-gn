@@ -104,7 +104,7 @@ export const REGRAS = [
   ['contas', 'telecom', /\bmeo\b|altice|nos comunica|\bnos\b(?! ?lusomundo| ?cinemas)|vodafone|\bdigi\b|nowo|\buzo\b|\bwoo\b|lycamobile/],
   ['contas', 'seguros', /seguro|fidelidade|ageas|tranquilidade|allianz|generali|liberty|ok ?teleseguros|logo seguros|zurich|mapfre|caravela|una seguros|medis|multicare|advancecare|medicare/],
   ['contas', 'impostos', /imposto|\biuc\b|\bimi\b|autoridade tributaria|portal das financas|\bfinancas\b|seg(uranca)? social|\bdua\b|\bcoima|camara municipal|junta de freguesia/],
-  ['contas', 'banco', /comiss|manutencao de conta|despesas de manutencao|imposto do selo|\bis s\/? ?comiss|anuidade|juros devedores/],
+  ['contas', 'banco', /comiss|manutencao de conta|despesas de manutencao|imposto do selo|imp\.? ?selo|\bis s\/? ?comiss|anuidade|juros devedores/],
   // Casa
   ['casa', 'renda', /\brenda\b|prestacao|credito habit|habitacao|emprestimo/],
   ['casa', 'condominio', /condominio/],
@@ -120,7 +120,7 @@ export const REGRAS = [
   // Restaurantes
   ['restaurante', 'entregas', /uber ?\*? ?eats|ubereats|glovo|bolt food|just eat|takeaway\.com/],
   ['restaurante', 'fastfood', /mcdonald|mc donald|burger|\bkfc\b|telepizza|domino|pizza hut|subway|\bh3\b|vitaminas|kebab|taco bell|five guys|nando|pans ?& ?company|wok to walk|tgtg|too good/],
-  ['restaurante', 'cafe', /\bcafe\b|cafetaria|cafeteria|pastelaria|confeitaria|starbucks|delta q|nicola|gelataria|padaria portuguesa|costa coffee|tim hortons/],
+  ['restaurante', 'cafe', /\bcafe\b|my break|delta ca\b|cafetaria|cafeteria|pastelaria|confeitaria|starbucks|delta q|nicola|gelataria|padaria portuguesa|costa coffee|tim hortons/],
   ['restaurante', 'restaurante', /restaur|snack|tasca|churrasq|marisq|sushi|taberna|cervejaria|ramen|tapas|honest greens|o kilo|cantina|pizzaria|trattoria|grill|steakhouse|brasserie|comidas/],
   // Transportes
   ['transportes', 'eletrico', /mobi\.?e|miio|ionity|supercharg|powerdot|electra|carregamento (ve|eletric|de veiculo)/],
@@ -151,7 +151,7 @@ export const REGRAS = [
   ['lazer', 'espetaculos', /cinema|cinemas|lusomundo|cineplace|ticketline|blueticket|bilheteira|teatro|concerto|festival|coliseu|altice arena/],
   ['lazer', 'jogos', /playstation|xbox|steam|nintendo|epic games|riot|game ?stop|instant gaming/],
   ['lazer', 'livros', /livraria|bertrand|wook|almedina|fnac livr/],
-  ['lazer', 'passeios', /museu|zoo|oceanario|aquario|parque aquatico|karting|paintball|escape room|bowling|parque tematico|monumento/],
+  ['lazer', 'passeios', /odisseias|museu|zoo|oceanario|aquario|parque aquatico|karting|paintball|escape room|bowling|parque tematico|monumento/],
   ['lazer', 'saidas', /\bbar\b|discoteca|\bpub\b|lounge|\bclub\b|cocktail/],
   // Viagens
   ['viagens', 'voos', /ryanair|\btap\b|tap air|flytap|easyjet|vueling|iberia|wizz|transavia|lufthansa|air france|klm|binter|azores airlines|sata/],
@@ -183,4 +183,23 @@ export function classificar(texto) {
 /** Descrição para o prompt da IA: "casa (renda, condominio, …), contas (…)". */
 export function descreverParaIa() {
   return CATEGORIAS.map((c) => `${c.value}: ${c.subs.map((s) => `${s.value} (${s.label})`).join(', ')}`).join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entradas de dinheiro (rendimentos). Guardam-se à parte das despesas, em "entradas".
+
+export const CATEGORIAS_ENTRADA = [
+  { value: 'salario', label: 'Salário', icon: 'wallet', re: /salario|vencimento|ordenado|remuneracao|honorarios|salary|payroll|processamento/ },
+  { value: 'subsidios', label: 'Subsídios e pensões', icon: 'shield', re: /subsidio|pensao|abono|seg(uranca)? social|\biefp\b|bolsa/ },
+  { value: 'reembolsos', label: 'Reembolsos e devoluções', icon: 'repeat', re: /reembolso|devolucao|estorno|anulacao|refund|cashback|\birs\b|autoridade tributaria/ },
+  { value: 'investimentos', label: 'Juros e dividendos', icon: 'trendUp', re: /juro|dividendo|interest|rendimento|cupao|resgate/ },
+  { value: 'vendas', label: 'Vendas', icon: 'bag', re: /vinted|\bolx\b|ebay|venda|custojusto|wallapop/ },
+  { value: 'transferencias', label: 'Transferências recebidas', icon: 'users', re: /trf|transf|mb ?way|from\b|sepa|deposito|top.?up|carregamento/ },
+  { value: 'outros', label: 'Outras entradas', icon: 'coin', re: null },
+];
+export const categoriaEntradaDe = (v) => CATEGORIAS_ENTRADA.find((c) => c.value === v) || CATEGORIAS_ENTRADA[CATEGORIAS_ENTRADA.length - 1];
+
+export function classificarEntrada(texto) {
+  const t = ` ${String(texto || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()} `;
+  return CATEGORIAS_ENTRADA.find((c) => c.re && c.re.test(t))?.value || 'outros';
 }

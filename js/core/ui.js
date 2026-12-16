@@ -128,7 +128,8 @@ export function promptDialog(message, { title = '', value = '', type = 'text', p
 }
 
 /** Notificação temporária em vidro no topo do ecrã. */
-export function toast(message, type = 'success', duration = 2600) {
+/** acao (opcional): { label, fn } — mostra um botão no aviso (ex.: "Desfazer"). */
+export function toast(message, type = 'success', duration = 2600, acao = null) {
   let stack = byId('toast-stack');
   if (!stack) {
     stack = document.createElement('div');
@@ -140,6 +141,14 @@ export function toast(message, type = 'success', duration = 2600) {
   const el = document.createElement('div');
   el.className = `toast glass glass--strong toast--${type}`;
   el.innerHTML = `<span class="toast__icon">${icon(iconName, 14)}</span><span>${esc(message)}</span>`;
+  if (acao) {
+    el.classList.add('toast--acao');
+    const b = document.createElement('button');
+    b.className = 'toast__acao';
+    b.textContent = acao.label;
+    b.addEventListener('click', () => { acao.fn(); el.classList.add('is-leaving'); setTimeout(() => el.remove(), 350); }, { once: true });
+    el.appendChild(b);
+  }
   stack.appendChild(el);
   setTimeout(() => {
     el.classList.add('is-leaving');

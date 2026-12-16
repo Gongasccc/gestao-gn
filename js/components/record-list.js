@@ -5,7 +5,7 @@ import { icon } from '../core/icons.js';
 import { registerActions } from '../core/events.js';
 import { session, emit } from '../core/state.js';
 import { modalTemplate, openModal, closeModal, confirmDialog, toast, withLoading } from '../core/ui.js';
-import { addDoc, updateDoc, deleteDoc, onSnapshot } from '../services/firebase.js';
+import { addDoc, updateDoc, deleteDoc, setDoc, onSnapshot } from '../services/firebase.js';
 import { snapToList, storageScope } from '../services/paths.js';
 import { uploadDataUrl, removeFile, saveFile } from '../services/storage.js';
 import { photoPickerTpl, setPhoto, getPhoto } from './photo-picker.js';
@@ -99,10 +99,16 @@ export function createRecordList(cfg) {
   function draw() {
     let items = cfg.filter ? state.items.filter((i) => cfg.filter(i, state.filter)) : [...state.items];
     if (cfg.sort) items.sort(cfg.sort);
-    const tpl = (rec) => html`
+    const linha = (rec) => html`
       <div class="record glass-soft pressable ${cfg.itemClass ? cfg.itemClass(rec) : ''}" data-action="rl:edit" data-list="${cfg.key}" data-id="${rec.id}">
         ${cfg.item(rec)}
       </div>`;
+    // swipe: arrastar para a esquerda mostra "Apagar" (e um arrasto longo apaga logo, com "Desfazer").
+    const tpl = (rec) => (cfg.swipe ? html`
+      <div class="swipe" data-swipe-list="${cfg.key}" data-id="${rec.id}">
+        <button class="swipe__apagar" data-action="rl:swipe-delete" data-list="${cfg.key}" data-id="${rec.id}" tabindex="-1">${icon('trash', 18)}<span>Apagar</span></button>
+        ${linha(rec)}
+      </div>` : linha(rec));
     let content;
     if (!items.length) content = emptyState(cfg.empty || 'Ainda não há nada aqui.', icon(cfg.emptyIcon || 'plus', 28));
     else if (cfg.group) {
@@ -170,6 +176,18 @@ export function createRecordList(cfg) {
     toast(msg || (antes ? 'Alterações guardadas' : (cfg.addedToast || 'Adicionado')));
   }
 
+  /** Apaga sem perguntar, mas com "Desfazer" no aviso (usado pelo arrastar para a esquerda). */
+  async function removeComDesfazer(id) {
+    const rec = state.items.find((i) => i.id === id);
+    if (!rec) return;
+    const { id: _id, ...dados } = rec;
+    await deleteDoc(cfg.docRef(id));
+    toast(`${cfg.deletedToast || 'Apagado'}${rec.descricao || rec.nome ? `: ${rec.descricao || rec.nome}` : ''}`, 'info', 5000, {
+      label: 'Desfazer',
+      fn: () => setDoc(cfg.docRef(id), dados).catch(() => toast('Não foi possível desfazer.', 'error')),
+    });
+  }
+
   async function remove() {
     const rec = state.editing;
     if (!rec) return;
@@ -188,6 +206,7 @@ export function createRecordList(cfg) {
     openForm,
     save,
     remove,
+    removeComDesfazer,
     items: () => state.items,
     setFilter(v) { state.filter = v; draw(); },
     template: () => html`<div class="list" id="${ids.list}"></div>`,
@@ -234,4 +253,71 @@ registerActions({
     const nome = byId(`${el.id}-nome`);
     if (nome) nome.textContent = file.name;
   },
+  'rl:swipe-delete': ({ data }) => lists.get(data.list)?.removeComDesfazer(data.id),
 });
+
+// ---------------------------------------------------------------------------------------------
+// Arrastar para a esquerda (listas com swipe: true)
+const ABERTO = 92; // largura do botão Apagar
+let arrasto = null;
+let ignorarClique = 0;
+
+function fecharAbertos(excepto) {
+  document.querySelectorAll('.swipe.is-aberto').forEach((s) => {
+    if (s === excepto) return;
+    s.classList.remove('is-aberto');
+    const r = s.querySelector('.record');
+    if (r) r.style.transform = '';
+  });
+}
+
+document.addEventListener('pointerdown', (ev) => {
+  const rec = ev.target.closest?.('.swipe > .record');
+  if (!rec || ev.button > 0) { if (!ev.target.closest?.('.swipe__apagar')) fecharAbertos(); return; }
+  const sw = rec.parentElement;
+  fecharAbertos(sw);
+  arrasto = { sw, rec, x0: ev.clientX, y0: ev.clientY, base: sw.classList.contains('is-aberto') ? -ABERTO : 0, dx: 0, eixo: null };
+}, { passive: true });
+
+document.addEventListener('pointermove', (ev) => {
+  if (!arrasto) return;
+  const dx = ev.clientX - arrasto.x0;
+  const dy = ev.clientY - arrasto.y0;
+  if (!arrasto.eixo) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    arrasto.eixo = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    if (arrasto.eixo === 'x') arrasto.sw.classList.add('is-a-arrastar');
+  }
+  if (arrasto.eixo !== 'x') return;
+  arrasto.dx = dx;
+  const x = Math.min(0, Math.max(arrasto.base + dx, -arrasto.sw.offsetWidth * 0.8));
+  arrasto.rec.style.transform = `translateX(${x}px)`;
+  arrasto.sw.classList.toggle('is-longo', x < -arrasto.sw.offsetWidth * 0.55);
+});
+
+function largar() {
+  if (!arrasto) return;
+  const { sw, rec, base, dx, eixo } = arrasto;
+  arrasto = null;
+  sw.classList.remove('is-a-arrastar', 'is-longo');
+  if (eixo !== 'x') return;
+  ignorarClique = Date.now();
+  const x = base + dx;
+  if (x < -sw.offsetWidth * 0.55) {
+    // Arrasto longo: apaga logo.
+    rec.style.transform = `translateX(-${sw.offsetWidth}px)`;
+    sw.classList.add('is-a-sair');
+    lists.get(sw.dataset.swipeList)?.removeComDesfazer(sw.dataset.id);
+    return;
+  }
+  const abrir = x < -ABERTO / 2;
+  sw.classList.toggle('is-aberto', abrir);
+  rec.style.transform = abrir ? `translateX(-${ABERTO}px)` : '';
+}
+document.addEventListener('pointerup', largar);
+document.addEventListener('pointercancel', largar);
+
+// Depois de arrastar, o "click" que o browser envia não deve abrir a despesa.
+document.addEventListener('click', (ev) => {
+  if (Date.now() - ignorarClique < 350 && ev.target.closest?.('.swipe > .record')) { ev.stopPropagation(); ev.preventDefault(); }
+}, true);

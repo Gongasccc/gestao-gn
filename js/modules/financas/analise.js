@@ -51,7 +51,15 @@ export function totaisDoMes(despesas, ym, vista = {}) {
  * Tudo o que o separador Análise mostra, para o mês ym.
  * hoje (YYYY-MM-DD) serve para a média diária e a previsão do mês corrente.
  */
-export function analisar(despesas, ym, { modo = 'grupo', uid, members = [], hoje, meses = 6 } = {}) {
+/** Total das entradas de um mês; em 'eu' só as que recebi. */
+export function entradasDoMes(entradas, ym, { modo = 'grupo', uid, members = [] } = {}) {
+  return entradas
+    .filter((e) => String(e.data || '').startsWith(ym) && Number(e.valor) > 0)
+    .filter((e) => modo !== 'eu' || members.length < 2 || !e.recebidoPor || e.recebidoPor === uid)
+    .reduce((s, e) => s + Number(e.valor), 0);
+}
+
+export function analisar(despesas, ym, { modo = 'grupo', uid, members = [], hoje, meses = 6, entradas = [] } = {}) {
   const vista = { modo, uid, members };
   const atual = totaisDoMes(despesas, ym, vista);
   const anterior = totaisDoMes(despesas, mesDeslocado(ym, -1), vista);
@@ -80,7 +88,7 @@ export function analisar(despesas, ym, { modo = 'grupo', uid, members = [], hoje
   const evolucao = [];
   for (let i = meses - 1; i >= 0; i -= 1) {
     const m = mesDeslocado(ym, -i);
-    evolucao.push({ ym: m, total: arred(i === 0 ? atual.total : totaisDoMes(despesas, m, vista).total) });
+    evolucao.push({ ym: m, total: arred(i === 0 ? atual.total : totaisDoMes(despesas, m, vista).total), entradas: arred(entradasDoMes(entradas, m, vista)) });
   }
 
   const lojas = new Map();
@@ -101,7 +109,16 @@ export function analisar(despesas, ym, { modo = 'grupo', uid, members = [], hoje
     .sort((a, b) => b.visto - a.visto)
     .slice(0, 5);
 
+  const entrou = arred(entradasDoMes(entradas, ym, vista));
+  const porTipoEntrada = {};
+  entradas.filter((e) => String(e.data || '').startsWith(ym) && (modo !== 'eu' || members.length < 2 || !e.recebidoPor || e.recebidoPor === uid))
+    .forEach((e) => { porTipoEntrada[e.categoria || 'outros'] = (porTipoEntrada[e.categoria || 'outros'] || 0) + (Number(e.valor) || 0); });
+
   return {
+    entrou,
+    sobrou: arred(entrou - atual.total),
+    taxaPoupanca: entrou ? (entrou - atual.total) / entrou : null,
+    entradasPorTipo: Object.entries(porTipoEntrada).map(([categoria, total]) => ({ categoria, total: arred(total) })).sort((a, b) => b.total - a.total),
     total: arred(atual.total),
     n: atual.n,
     anterior: arred(anterior.total),

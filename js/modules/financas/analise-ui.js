@@ -5,9 +5,9 @@ import { icon } from '../../core/icons.js';
 import { session } from '../../core/state.js';
 import { money } from '../../core/format.js';
 import { analisar, tetoBonito } from './analise.js';
-import { categoriaDe, subDe } from './categorias.js';
+import { categoriaDe, subDe, categoriaEntradaDe } from './categorias.js';
 
-let ctx = { despesas: () => [], mes: () => '', irParaMes: () => {}, filtrar: () => {}, orcamento: () => ({}) };
+let ctx = { despesas: () => [], entradas: () => [], verEntradas: () => {}, mes: () => '', irParaMes: () => {}, filtrar: () => {}, orcamento: () => ({}) };
 const CHAVE_MODO = 'gn.financas.vista';
 let modo = (() => { try { return localStorage.getItem(CHAVE_MODO) || 'grupo'; } catch { return 'grupo'; } })();
 
@@ -38,6 +38,25 @@ function kpis(a, mes) {
       <div class="fa-kpi"><span class="eyebrow">Por dia</span><strong>${money(a.mediaDiaria)}</strong><span class="muted small">média</span></div>
       ${a.previsao != null ? html`<div class="fa-kpi"><span class="eyebrow">Previsão</span><strong>${euros(a.previsao)}</strong><span class="muted small">até ao fim do mês</span></div>` : ''}
       ${a.mediaMeses != null ? html`<div class="fa-kpi"><span class="eyebrow">Média 3 meses</span><strong>${euros(a.mediaMeses)}</strong><span class="muted small">antes deste</span></div>` : ''}
+    </div>`;
+}
+
+/** Entrou / saiu / sobrou no mês (o que interessa para saber se se está a poupar). */
+function balancoTpl(a) {
+  if (!a.entrou) {
+    return html`<div class="card glass fa-balanco fa-balanco--vazio"><span class="muted small">${icon('trendUp', 14)} Sem entradas registadas neste mês. Importa o extrato (o salário e as transferências recebidas entram sozinhos) ou regista-as em Movimentos › Entradas.</span></div>`;
+  }
+  const max = Math.max(a.entrou, a.total) || 1;
+  const sobra = a.sobrou >= 0;
+  return html`
+    <div class="card glass fa-balanco">
+      <div class="section-head"><h3 class="card__title">${icon('piggy', 18)} Entrou e saiu</h3>
+        <button class="btn btn--small btn--glass pressable" data-action="fin:an-entradas">Ver entradas</button></div>
+      <div class="fa-balanco__linha"><span>Entrou</span><span class="fa-barra fa-barra--entrou"><i style="width:${((a.entrou / max) * 100).toFixed(1)}%"></i></span><strong>${money(a.entrou)}</strong></div>
+      <div class="fa-balanco__linha"><span>Gastou</span><span class="fa-barra fa-barra--saiu"><i style="width:${((a.total / max) * 100).toFixed(1)}%"></i></span><strong>${money(a.total)}</strong></div>
+      <p class="fa-balanco__res ${sobra ? 'is-pos' : 'is-neg'}">${icon(sobra ? 'trendUp' : 'trendDown', 15)}
+        ${sobra ? `Sobraram ${money(a.sobrou)}` : `Gastaste mais ${money(-a.sobrou)} do que entrou`}${a.taxaPoupanca != null && sobra ? ` · poupaste ${Math.round(a.taxaPoupanca * 100)}% do que entrou` : ''}</p>
+      ${a.entradasPorTipo.length > 1 ? html`<p class="muted small">${a.entradasPorTipo.map((e) => `${categoriaEntradaDe(e.categoria).label}: ${money(e.total)}`).join(' · ')}</p>` : ''}
     </div>`;
 }
 
@@ -144,7 +163,7 @@ export function desenharAnalise() {
   const grupo = session.members.length > 1;
   const vista = grupo ? modo : 'grupo';
   const a = analisar(ctx.despesas(), mes, {
-    modo: vista, uid: session.uid, members: session.members.map((m) => m.uid), hoje: new Date().toISOString().slice(0, 10),
+    modo: vista, uid: session.uid, members: session.members.map((m) => m.uid), hoje: new Date().toISOString().slice(0, 10), entradas: ctx.entradas(),
   });
   render(alvo, html`
     ${grupo ? html`
@@ -154,6 +173,7 @@ export function desenharAnalise() {
       </div>` : ''}
     ${a.n || a.evolucao.some((p) => p.total) ? html`
       ${kpis(a, mes)}
+      ${balancoTpl(a)}
       ${evolucaoTpl(a, mes)}
       ${a.n ? html`${categoriasTpl(a)}${lojasTpl(a)}${maioresTpl(a)}` : html`<p class="muted small fa-vazio">Sem despesas em ${nomeMes(mes, 'long')}.</p>`}`
     : html`
@@ -171,5 +191,6 @@ export const analiseActions = {
     desenharAnalise();
   },
   'fin:an-mes': ({ data }) => ctx.irParaMes(data.ym),
+  'fin:an-entradas': () => ctx.verEntradas(),
   'fin:an-filtrar': ({ data }) => ctx.filtrar({ categoria: data.cat, subcategoria: data.sub || '' }),
 };

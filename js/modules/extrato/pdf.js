@@ -41,7 +41,10 @@ export async function textoDoPdf(bytes, { password, progresso } = {}) {
   for (let n = 1; n <= pdf.numPages; n += 1) {
     const pagina = await pdf.getPage(n);
     const { items } = await pagina.getTextContent();
-    paginas.push(items.filter((i) => 'str' in i).map((i) => ({ str: i.str, x: i.transform[4], y: i.transform[5], w: i.width })));
+    paginas.push(items.filter((i) => 'str' in i).map((i) => ({
+      str: i.str, x: i.transform[4], y: i.transform[5], w: i.width,
+      rodado: Math.abs(i.transform[1]) > 0.01 || Math.abs(i.transform[2]) > 0.01,
+    })));
     progresso?.(n / pdf.numPages);
   }
   await pdf.destroy();

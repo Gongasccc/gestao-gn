@@ -131,3 +131,69 @@ test('regra aprendida vale para outras lojas da mesma marca, se não houver dúv
   assert.equal(regraAprendida('continente porto', { 'continente braga': 'supermercado/super', 'continente bom': 'casa/mobilia' }), '');
   assert.equal(regraAprendida('pd porto', { 'pd braga': 'supermercado/super' }), ''); // palavra curta demais
 });
+
+test('gasto ou entrada pelo saldo, também em extratos do mais recente para o mais antigo', async () => {
+  const { resolverTipos } = await import('../js/modules/extrato/ler.js');
+  // Mais recente primeiro: saldo depois de cada movimento.
+  const inverso = resolverTipos([
+    { descricao: 'COMPRA CONTINENTE', valor: 20, saldo: 1480 },
+    { descricao: 'XPTO 123', valor: 1000, saldo: 1500 },
+    { descricao: 'COMPRA LIDL', valor: 10, saldo: 500 },
+    { descricao: 'COISA', valor: 5, saldo: 510 },
+  ]);
+  assert.deepEqual(inverso.map((m) => m.tipo), ['debito', 'credito', 'debito', 'debito']);
+  assert.equal(inverso[3].duvida, true); // o último não tem saldo anterior para comparar
+  const crono = resolverTipos([
+    { descricao: 'A', valor: 10, saldo: 90 },
+    { descricao: 'B', valor: 50, saldo: 140 },
+  ], 100);
+  assert.deepEqual(crono.map((m) => m.tipo), ['debito', 'credito']);
+  assert.equal(resolverTipos([{ descricao: 'TRF DE JOAO SALARIO', valor: 900 }])[0].tipo, 'credito');
+});
+
+test('CSV com montante sem sinal usa o saldo; coluna Tipo D/C', async () => {
+  const { lerExtratoDeTabela } = await import('../js/modules/extrato/ler.js');
+  const e = lerExtratoDeTabela([
+    ['Data', 'Descrição', 'Montante', 'Saldo'],
+    ['03-12-2026', 'COMPRA PINGO DOCE', '30,00', '1470,00'],
+    ['02-12-2026', 'VENCIMENTO EMPRESA', '1000,00', '1500,00'],
+    ['01-12-2026', 'COMPRA GALP', '50,00', '500,00'],
+  ]);
+  assert.deepEqual(e.movimentos.map((m) => `${m.data} ${m.tipo}`), ['2026-12-01 debito', '2026-12-02 credito', '2026-12-03 debito']);
+  const t = lerExtratoDeTabela([
+    ['Data', 'Descrição', 'Valor', 'Tipo'],
+    ['01-12-2026', 'COMPRA', '30,00', 'D'],
+    ['02-12-2026', 'SALARIO', '900,00', 'C'],
+  ]);
+  assert.deepEqual(t.movimentos.map((m) => m.tipo), ['debito', 'credito']);
+});
+
+test('categorias das entradas', async () => {
+  const { classificarEntrada } = await import('../js/modules/financas/categorias.js');
+  assert.equal(classificarEntrada('TRF VENCIMENTO DEZ EMPRESA LDA'), 'salario');
+  assert.equal(classificarEntrada('REEMBOLSO IRS'), 'reembolsos');
+  assert.equal(classificarEntrada('VINTED PAYOUT'), 'vendas');
+  assert.equal(classificarEntrada('MBWAY DE ANA'), 'transferencias');
+  assert.equal(classificarEntrada('ABC'), 'outros');
+});
+
+test('extrato: ignora texto rodado e reconhece transferências entre contas tuas', async () => {
+  const { lerExtratoDeTexto } = await import('../js/modules/extrato/ler.js');
+  const L = (y, partes) => partes.map(([str, x]) => ({ str, x, y, w: str.length * 5 }));
+  const pagina = [
+    ...L(800, [['EXMº SENHOR', 300]]),
+    ...L(788, [['JOAO PEDRO SANTOS', 300]]),
+    ...L(700, [['Data', 40], ['Descritivo do Movimento', 106], ['Valor', 478], ['Saldo', 544]]),
+    ...L(690, [['Saldo Inicial', 360], ['100,00', 541]]),
+    ...L(680, [['02-11', 42], ['COMPRA *1237 LIDL', 106], ['-10,00', 477], ['90,00', 547]]),
+    { str: 'BANCO X - Sede Social: Rua', x: 15, y: 670, w: 5, rodado: true },
+    ...L(670, [['03-11', 42], ['TRF.IMED. P/ JOAO WISE-E0565', 106], ['-50,00', 477], ['40,00', 547]]),
+    ...L(660, [['04-11', 42], ['TRF.IMED. DE ANA SANTOS-R1', 106], ['20,00', 477], ['60,00', 547]]),
+  ];
+  const e = lerExtratoDeTexto([pagina]);
+  assert.equal(e.movimentos.length, 3);
+  assert.equal(e.movimentos[1].propria, true); // primeiro nome do titular
+  assert.equal(e.movimentos[1].comerciante, 'Entre contas tuas');
+  assert.ok(!e.movimentos[2].propria); // só o apelido: outra pessoa
+  assert.equal(e.movimentos[2].tipo, 'credito');
+});

@@ -16,7 +16,7 @@ import { configurarFatura, faturaModal, faturaActions } from './fatura-despesa/i
 import { avisosOrcamento } from '../core/orcamento.js';
 import { notifyUser } from '../services/notifications.js';
 import { getDoc } from '../services/firebase.js';
-import { CATEGORIAS, categoriaDe, separar, juntar, rotulo, opcoesAgrupadas, classificar } from './financas/categorias.js';
+import { CATEGORIAS, categoriaDe, separar, juntar, rotulo, opcoesAgrupadas, classificar, CATEGORIAS_ENTRADA, categoriaEntradaDe, classificarEntrada } from './financas/categorias.js';
 import { propagarAlteracao, chaveDaDespesa } from './financas/propagar.js';
 import { analiseTpl, analiseActions, configurarAnalise, desenharAnalise } from './financas/analise-ui.js';
 import { writeBatch, db } from '../services/firebase.js';
@@ -31,6 +31,7 @@ let month = todayISO().slice(0, 7);
 let budget = {};
 let categoriasAprendidas = {};
 let nomesAprendidos = {};
+let vistaMov = 'gastos'; // separador Movimentos: 'gastos' ou 'entradas'
 let filtroCat = null; // { categoria, subcategoria } — filtro da lista de despesas (vem da Análise)
 
 const ym = () => month;
@@ -49,6 +50,7 @@ const expenses = createRecordList({
   atividade: (d) => ({ texto: `registou a despesa ${d.descricao} (${money(d.valor)})`, icon: 'wallet', page: 'menu-financas' }),
   empty: 'Sem despesas neste mês.',
   emptyIcon: 'wallet',
+  swipe: true,
   fields: [
     { name: 'descricao', label: 'Descrição', placeholder: 'ex: Jantar fora', required: true },
     { name: 'valor', label: 'Valor (€)', type: 'money', required: true },
@@ -119,6 +121,47 @@ function verificarOrcamento() {
       toast(a.texto, a.nivel >= 100 ? 'error' : 'info', 5000);
     }
   }, 1200);
+}
+
+// Entradas de dinheiro (salário, reembolsos, transferências recebidas…). Não entram em "quem deve a quem".
+const entradas = createRecordList({
+  key: 'entradas',
+  col: () => sharedCol('entradas'),
+  docRef: (id) => sharedDoc('entradas', id),
+  addTitle: 'Nova entrada',
+  editTitle: 'Editar entrada',
+  addedToast: 'Entrada registada',
+  empty: 'Sem entradas neste mês. Importa o extrato ou regista o salário à mão.',
+  emptyIcon: 'trendUp',
+  swipe: true,
+  fields: [
+    { name: 'descricao', label: 'Descrição', placeholder: 'ex: Salário', required: true },
+    { name: 'valor', label: 'Valor (€)', type: 'money', required: true },
+    { name: 'categoria', label: 'Tipo', type: 'select', options: CATEGORIAS_ENTRADA, default: 'salario' },
+    { name: 'recebidoPor', label: 'Quem recebeu', type: 'member', both: false, default: () => session.uid },
+    { name: 'data', label: 'Data', type: 'date', default: todayISO },
+  ],
+  beforeSave: (data, antes) => (!antes && data.categoria === 'salario' && !/salari|ordenad|vencimento/i.test(data.descricao)
+    ? { ...data, categoria: classificarEntrada(data.descricao) === 'outros' ? 'salario' : classificarEntrada(data.descricao) } : data),
+  filter: (e) => String(e.data || '').startsWith(ym()),
+  sort: (a, b) => String(b.data).localeCompare(String(a.data)) || (b.timestamp || 0) - (a.timestamp || 0),
+  group: (e) => isoToShort(e.data),
+  item: (e) => html`
+    <span class="record__icon record__icon--green">${icon(categoriaEntradaDe(e.categoria).icon, 18)}</span>
+    <span class="record__main">
+      <span class="record__title">${e.descricao}</span>
+      <span class="record__meta">${categoriaEntradaDe(e.categoria).label}${session.members.length > 1 ? ` · ${memberName(e.recebidoPor)}` : ''}</span>
+    </span>
+    <span class="record__value fin-entrada__valor">+${money(e.valor)}</span>`,
+  onChange: () => drawSummary(),
+});
+
+function desenharVistaMov() {
+  document.querySelectorAll('[data-mov-vista]').forEach((el) => { el.hidden = el.dataset.movVista !== vistaMov; });
+  document.querySelectorAll('[data-action="fin:mov-vista"]').forEach((b) => {
+    b.classList.toggle('chip--accent', b.dataset.v === vistaMov);
+    b.classList.toggle('chip--muted', b.dataset.v !== vistaMov);
+  });
 }
 
 /**
@@ -221,7 +264,9 @@ function drawSummary() {
   const monthItems = all.filter((e) => String(e.data || '').startsWith(ym()) && e.tipo !== 'acerto');
   setText('fin-month', monthLabel(ym()));
   setText('fin-total', money(sum(monthItems)));
-  setText('fin-count', `${monthItems.length} despesa(s)`);
+  const entMes = entradas.items().filter((e) => String(e.data || '').startsWith(ym()));
+  const totalEnt = sum(entMes);
+  setText('fin-count', `${monthItems.length} despesa(s)${totalEnt ? ` · entrou ${money(totalEnt)}` : ''}`);
 
   // Saldo do grupo (todas as despesas, não só do mês).
   render('fin-balance', session.members.length < 2
@@ -288,7 +333,7 @@ export default {
         <span id="fin-month" class="month-switch__label"></span>
         <button class="icon-btn glass-chip pressable" data-action="fin:month" data-step="1" aria-label="Mês seguinte">${icon('chevronRight', 18)}</button>
       </div>
-      ${tabsTpl('fin', [{ id: 'resumo', label: 'Resumo' }, { id: 'analise', label: 'Análise' }, { id: 'despesas', label: 'Despesas' }, { id: 'contas', label: 'Contas' }])}
+      ${tabsTpl('fin', [{ id: 'resumo', label: 'Resumo' }, { id: 'analise', label: 'Análise' }, { id: 'despesas', label: 'Movimentos' }, { id: 'contas', label: 'Contas' }])}
       <div data-tab-panel="fin:resumo">
         <div class="card glass fin-hero">
           <span class="eyebrow">Gasto este mês</span>
@@ -317,18 +362,30 @@ export default {
         ${analiseTpl()}
       </div>
       <div data-tab-panel="fin:despesas" hidden>
-        ${expenses.addButton('Registar despesa')}
-        ${importarTpl()}
-        <div id="fin-filtro" class="fin-filtro-wrap"></div>
-        ${expenses.template()}
+        <div class="fa-vista fin-mov-vista">
+          <button class="chip pressable chip--accent" data-action="fin:mov-vista" data-v="gastos">${icon('trendDown', 13)} Gastos</button>
+          <button class="chip pressable chip--muted" data-action="fin:mov-vista" data-v="entradas">${icon('trendUp', 13)} Entradas</button>
+          <span class="muted small fin-mov-dica">Arrasta para a esquerda para apagar</span>
+        </div>
+        <div data-mov-vista="gastos">
+          ${expenses.addButton('Registar despesa')}
+          ${importarTpl()}
+          <div id="fin-filtro" class="fin-filtro-wrap"></div>
+          ${expenses.template()}
+        </div>
+        <div data-mov-vista="entradas" hidden>
+          ${entradas.addButton('Registar entrada')}
+          ${importarTpl()}
+          ${entradas.template()}
+        </div>
       </div>
       <div data-tab-panel="fin:contas" hidden>
         ${bills.addButton('Adicionar conta fixa')}
         ${bills.template()}
       </div>`,
-    onEnter: () => { drawSummary(); desenharFiltro(); expenses.draw(); bills.draw(); },
+    onEnter: () => { drawSummary(); desenharFiltro(); desenharVistaMov(); expenses.draw(); entradas.draw(); bills.draw(); },
   }],
-  modals: () => html`${expenses.modals()}${bills.modals()}${budgetModal()}${extratoModal()}${faturaModal()}`,
+  modals: () => html`${expenses.modals()}${entradas.modals()}${bills.modals()}${budgetModal()}${extratoModal()}${faturaModal()}`,
   actions: {
     ...extratoActions,
     ...faturaActions,
@@ -336,9 +393,11 @@ export default {
     'fin:month': ({ data }) => {
       month = shiftMonth(month, Number(data.step));
       expenses.draw();
+      entradas.draw();
       bills.draw();
       drawSummary(); // antes o resumo ficava com o mês anterior
     },
+    'fin:mov-vista': ({ data }) => { vistaMov = data.v === 'entradas' ? 'entradas' : 'gastos'; desenharVistaMov(); },
     'fin:filtro-limpar': () => { filtroCat = null; desenharFiltro(); expenses.draw(); },
     'fin:bill-toggle': async ({ data }) => {
       const b = bills.items().find((x) => x.id === data.id);
@@ -387,6 +446,7 @@ export default {
   start() {
     month = todayISO().slice(0, 7);
     expenses.subscribe(scope);
+    entradas.subscribe(scope);
     bills.subscribe(scope);
     orcamentoCarregado = false;
     scope.add(onSnapshot(sharedDoc('config', 'orcamento'), (s) => {
@@ -403,8 +463,10 @@ export default {
     configurarAnalise({
       despesas: () => expenses.items(),
       mes: () => month,
-      irParaMes: (m) => { month = m; expenses.draw(); bills.draw(); drawSummary(); },
-      filtrar: (f) => { filtroCat = f; desenharFiltro(); expenses.draw(); selectTab('fin', 'despesas'); },
+      irParaMes: (m) => { month = m; expenses.draw(); entradas.draw(); bills.draw(); drawSummary(); },
+      entradas: () => entradas.items(),
+      filtrar: (f) => { filtroCat = f; vistaMov = 'gastos'; desenharFiltro(); desenharVistaMov(); expenses.draw(); selectTab('fin', 'despesas'); },
+      verEntradas: () => { vistaMov = 'entradas'; desenharVistaMov(); selectTab('fin', 'despesas'); },
       orcamento: () => budget,
     });
     configurarFatura({
@@ -413,6 +475,7 @@ export default {
       aoGuardar: (m) => {
         if (m) month = m;
         expenses.draw();
+        entradas.draw();
         bills.draw();
         drawSummary();
       },
@@ -420,11 +483,13 @@ export default {
     configurarExtrato({
       categorias: CATEGORIES,
       despesas: () => expenses.items(),
+      entradas: () => entradas.items(),
       aprendidas: () => categoriasAprendidas,
       nomesAprendidos: () => nomesAprendidos,
       aoImportar: (m) => {
         if (m) month = m;
         expenses.draw();
+        entradas.draw();
         bills.draw();
         drawSummary();
       },
@@ -432,5 +497,6 @@ export default {
   },
   stop() { scope.clear(); clearTimeout(verificarTimer); },
   expenses,
+  entradas,
   bills,
 };

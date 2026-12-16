@@ -22,7 +22,8 @@ const semAcentos = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '
 export function agruparLinhas(paginas, tolerancia = 3) {
   const linhas = [];
   paginas.forEach((itens, pagina) => {
-    const validos = itens.filter((i) => String(i.str).trim()).sort((a, b) => b.y - a.y || a.x - b.x);
+    // Ignora texto rodado (ex.: o rodapé legal na vertical do Santander), que se misturava com os movimentos.
+    const validos = itens.filter((i) => String(i.str).trim() && !i.rodado).sort((a, b) => b.y - a.y || a.x - b.x);
     const daPagina = [];
     for (const it of validos) {
       let linha = daPagina.find((l) => Math.abs(l.y - it.y) <= tolerancia);
@@ -103,9 +104,56 @@ export function dataIso(txt, ano) {
   return '';
 }
 
+// ---------------------------------------------------------------------------------------------
+// Gasto ou entrada? Pela ordem: sinal/coluna do banco, variação do saldo (nos dois sentidos,
+// porque há bancos que listam do mais recente para o mais antigo) e, por fim, palavras-chave.
+
+const RE_ENTRADA = /\b(salario|vencimento|ordenado|remuneracao|honorarios|subsidio|pensao|abono|reembolso|devolucao|estorno|anulacao|juros credores|juro credor|dividendo|cashback|deposito(?! a prazo)|top.?up|carregamento de|refund|salary|payment from|money added|trf\.? ?(rec|cred|de\b)|transf(erencia)?\.? ?(recebida|credito|de\b)|credito de|recebimento|mb ?way de|from\b)/;
+
+export const pareceEntrada = (descricao) => RE_ENTRADA.test(semAcentos(descricao).toLowerCase());
+
+const igual = (a, b) => Math.abs(a - b) < 0.011;
+
+/**
+ * Completa o tipo (débito/crédito) dos movimentos sem tipo certo.
+ * Usa o saldo de cada linha: se o saldo desce o valor do movimento é um gasto; se sobe é uma entrada.
+ * Deteta sozinho se a lista vem do mais antigo para o mais recente ou ao contrário.
+ * Marca `duvida: true` nos que ficaram só pelas palavras-chave.
+ */
+export function resolverTipos(movs, saldoInicial = null) {
+  const out = movs.map((m) => ({ ...m }));
+  const temSaldo = (m) => Number.isFinite(m?.saldo);
+  // Votar o sentido: cronológico (saldo[i] = saldo[i-1] ± valor[i]) ou inverso (saldo[i-1] = saldo[i] ± valor[i-1]).
+  let crono = 0;
+  let inverso = 0;
+  for (let i = 1; i < out.length; i += 1) {
+    const a = out[i - 1];
+    const b = out[i];
+    if (!temSaldo(a) || !temSaldo(b)) continue;
+    if (igual(Math.abs(b.saldo - a.saldo), b.valor)) crono += 1;
+    if (igual(Math.abs(a.saldo - b.saldo), a.valor)) inverso += 1;
+  }
+  const sentido = crono || inverso ? (crono >= inverso ? 'crono' : 'inverso') : null;
+  out.forEach((m, i) => {
+    if (!temSaldo(m)) return;
+    let antes = null;
+    if (sentido === 'crono') antes = i > 0 ? out[i - 1].saldo : saldoInicial;
+    else if (sentido === 'inverso') antes = i < out.length - 1 ? out[i + 1].saldo : null;
+    else if (i === 0 && saldoInicial != null) antes = saldoInicial;
+    if (!Number.isFinite(antes)) return;
+    // A conta do saldo é exata: vale mais do que a posição da coluna, que pode estar desalinhada.
+    if (igual(antes - m.valor, m.saldo)) m.tipo = 'debito';
+    else if (igual(antes + m.valor, m.saldo)) m.tipo = 'credito';
+  });
+  return out.map(({ saldo, ...m }) => {
+    if (m.tipo) return m;
+    return { ...m, tipo: pareceEntrada(m.descricao) ? 'credito' : 'debito', duvida: true };
+  });
+}
+
 const RE_CABECALHO = /\b(debito|credito|saldo|montante|valor|descri|movimento|data)\b/;
 const RE_SALDO_INICIAL = /saldo\s+(anterior|inicial|de abertura)/;
-const RE_IGNORAR = /saldo\s+(final|disponivel|contabilistico|atual)|^total|total de (movimentos|debitos|creditos)|^saldo$/;
+const RE_IGNORAR = /saldo\s+(final|disponivel|contabilistico|atual)|^total|total de (movimentos|debitos|creditos)|^saldo$|^continua(cao)?$|capital social|sede social/;
 
 /** Posições x (centro) das colunas Débito / Crédito / Saldo, se o extrato tiver cabeçalho. */
 function colunas(linha) {
@@ -172,7 +220,7 @@ export function extrairMovimentos(linhas, { ano } = {}) {
 
     if (!temData || !nums.length) {
       // Linha de continuação da descrição (alguns bancos partem a descrição em duas linhas).
-      if (ultimo && !temData && !nums.length && linha.pagina === ultimo.pagina && ultimo.y - linha.y < 18 && linha.texto.length < 70 && !RE_CABECALHO.test(baixo)) {
+      if (ultimo && !temData && !nums.length && linha.pagina === ultimo.pagina && ultimo.y - linha.y < 18 && linha.texto.length < 70 && !RE_CABECALHO.test(baixo) && !RE_IGNORAR.test(baixo)) {
         ultimo.descricao = `${ultimo.descricao} ${linha.texto}`.trim();
         ultimo.y = linha.y;
       } else ultimo = null;
@@ -202,24 +250,21 @@ export function extrairMovimentos(linhas, { ano } = {}) {
       tipo = Math.abs(mov.centro - cols.debito) <= Math.abs(mov.centro - cols.credito) ? 'debito' : 'credito';
     }
     const saldoValor = saldo ? saldo.valor * (saldo.sinal || 1) : null;
-    if (!tipo && saldoValor != null && saldoAnterior != null) {
-      if (Math.abs(saldoAnterior - mov.valor - saldoValor) < 0.011) tipo = 'debito';
-      else if (Math.abs(saldoAnterior + mov.valor - saldoValor) < 0.011) tipo = 'credito';
-    }
-    if (saldoValor != null) saldoAnterior = saldoValor;
 
     const descricao = limparDescricao(linha.texto, formato);
     if (!descricao) continue;
-    ultimo = { data, descricao, valor: arred(mov.valor), tipo: tipo || 'debito', pagina: linha.pagina, y: linha.y };
+    ultimo = { data, descricao, valor: arred(mov.valor), tipo, saldo: saldoValor, pagina: linha.pagina, y: linha.y };
     movimentos.push(ultimo);
   }
-  return movimentos.map(({ pagina, y, ...m }) => m);
+  return resolverTipos(movimentos.map(({ pagina, y, ...m }) => m), saldoAnterior);
 }
 
 // ---------------------------------------------------------------------------------------------
 // 3. Nomes e categorias
 
-const RUIDO = /\b(compra|compras|pag(amento)?|pagto|trf|transf(erencia)?|mb ?way|mbway|contactless|c\/less|apple ?pay|google ?pay|cartao|card|visa|mastercard|maestro|debito|dd|sepa|cred|deb|ref|op|n\.?º?|nr|mov|tpa|pos|ec|cx|data|valor|eur|lda|sa|unipessoal)\b\.?/gi;
+const RUIDO = /\b(estrang(eiro)?|imed|d[eé]bito direto|www|compra|compras|pag(amento)?|pagto|trf|transf(erencia)?|mb ?way|mbway|contactless|c\/less|apple ?pay|google ?pay|cartao|card|visa|mastercard|maestro|debito|dd|sepa|cred|deb|ref|op|n\.?º?|nr|mov|tpa|pos|ec|cx|data|valor|eur|lda|sa|unipessoal)\b\.?/gi;
+
+const SIGLAS = new Set(['EDP', 'MEO', 'NOS', 'BPI', 'CGD', 'TAP', 'ANA', 'IMI', 'IUC', 'IVA', 'EUA', 'UPS', 'DIA', 'OBI', 'AKI', 'CIN', 'A12', 'H3']);
 
 /** Nome curto e legível do comerciante ("COMPRA 4321 CONTINENTE BRAGA CONTACTLESS" → "Continente Braga"). */
 export function nomeComerciante(descricao) {
@@ -229,13 +274,14 @@ export function nomeComerciante(descricao) {
     .replace(/\b\d{3,}\b/g, ' ')
     .replace(RUIDO, ' ')
     .replace(/[^\p{L}\p{N}&'+. -]/gu, ' ')
+    .replace(/(^|\s)-+|-+(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const palavras = t.split(' ').filter((p) => p && !/^[.\-']+$/.test(p)).slice(0, 4);
   if (!palavras.length) return String(descricao || '').trim();
   return palavras.map((p, i) => {
     if (i > 0 && /^(de|da|do|das|dos|e)$/i.test(p)) return p.toLowerCase();
-    if (p.length <= 3 && /^[A-Z]+$/.test(p)) return p; // siglas: EDP, MEO, BP
+    if (/^[A-Z0-9]{2,3}$/.test(p) && (!/[AEIOUY]/.test(p) || SIGLAS.has(p))) return p; // siglas: EDP, MEO, BP, KFC
     return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
   }).join(' ');
 }
@@ -270,10 +316,23 @@ export function regraAprendida(chave, aprendidas = {}) {
 export function categorizar(movimentos, aprendidas = {}) {
   return movimentos.map((m) => {
     let comerciante = nomeComerciante(m.descricao);
+    const baixo = semAcentos(m.descricao).toLowerCase();
+    if (m.propria) comerciante = 'Entre contas tuas';
+    else if (/\b(trf|transf)/.test(baixo)) {
+      // "TRF.IMED. P/ RODRIGO RODRIGUES-E642" -> "Transferência para Rodrigo Rodrigues"
+      const destino = nomeComerciante(m.descricao.replace(/^.*?\b(p\/|para|de|from|to)\s+/i, '').replace(/-[A-Z]?\d+$/i, ''));
+      const para = /\b(p\/|para|to)\s/i.test(m.descricao);
+      if (destino && destino.replace(/[^\p{L}]/gu, '').length >= 2) comerciante = `Transferência ${para ? 'para' : 'de'} ${destino}`;
+    }
+    // Movimentos do próprio banco com nomes legíveis.
+    const especial = [[/^comiss/, 'Comissão bancária'], [/imp\.? ?(do )?selo/, 'Imposto do selo'], [/^pag(amento)? (de )?servicos/, 'Pagamento de serviços'],
+      [/^lev(antamento)?\b/, 'Levantamento'], [/juros? (credor|devedor)/, 'Juros'], [/cpr\.? ?estrang/, 'Acerto de compra no estrangeiro'], [/^debito direto\b/, null]].find(([re]) => re.test(baixo));
+    if (especial?.[1]) comerciante = especial[1];
+    const curto = comerciante;
     if (comerciante.replace(/[^\p{L}]/gu, '').length < 3) {
       // Ex.: "MBWAY P/" depois de retirado o nome da pessoa.
       const t = semAcentos(m.descricao).toLowerCase();
-      comerciante = /mb ?way/.test(t) ? 'MB WAY' : /lev/.test(t) ? 'Levantamento' : RE_TRANSFERENCIA.test(t) ? 'Transferência' : m.descricao;
+      comerciante = /mb ?way/.test(t) ? 'MB WAY' : /lev/.test(t) ? 'Levantamento' : RE_TRANSFERENCIA.test(t) ? 'Transferência' : curto.trim() || m.descricao;
     }
     const chave = chaveComerciante(m.descricao);
     // Regras aprendidas ("contas/luz" ou só "contas") têm prioridade sobre as palavras-chave.
@@ -298,12 +357,22 @@ const BANCOS = [
  */
 export function limparMovimentos(movimentos, perfil) {
   const removidos = {};
+  const palavrasTitular = [...new Set((perfil?.titular || []).flatMap((n) => semAcentos(n).toUpperCase().split(/[^A-Z]+/)))]
+    .filter((p) => p.length >= 4);
+  const primeirosNomes = [...new Set((perfil?.titular || []).map((n) => semAcentos(n).toUpperCase().split(/[^A-Z]+/).filter(Boolean)[0]).filter((p) => p && p.length >= 3))];
   const limpos = movimentos.map((m) => {
     const transferencia = RE_TRANSFERENCIA.test(semAcentos(m.descricao).toLowerCase());
     const r = removerDadosPessoais(m.descricao, perfil, { nomesSoltos: transferencia });
     r.removidos.forEach((t) => { removidos[t] = (removidos[t] || 0) + 1; });
     const descricao = r.texto.replace(/\s+/g, ' ').trim() || (transferencia ? 'Transferência' : 'Movimento');
-    return { ...m, descricao };
+    // Transferência com o teu nome: é entre contas tuas (ex.: para a Wise ou a corretora). Não é gasto nem rendimento.
+    const baixo = semAcentos(m.descricao).toUpperCase();
+    // Basta o primeiro nome do titular ("P/ GONCALO WISE") ou dois dos seus nomes; um apelido sozinho
+    // ("SARA … CRUZ") é outra pessoa.
+    const tem = (p) => new RegExp(`\\b${p}\\b`).test(baixo);
+    const propria = transferencia && !/MB ?WAY/.test(baixo)
+      && (primeirosNomes.some(tem) || palavrasTitular.filter(tem).length >= 2);
+    return { ...m, descricao, ...(propria ? { propria: true } : {}) };
   });
   return { movimentos: limpos, removidos };
 }
@@ -349,7 +418,8 @@ const COL_DESC = /^(descri(cao|tivo)?( do movimento)?|movimento|designacao|descr
 const COL_DEB = /^(debito|debitos|levantamentos?|saidas?|money out|a debito|valor a debito)$/;
 const COL_CRED = /^(credito|creditos|depositos?|entradas?|money in|a credito|valor a credito)$/;
 const COL_MONT = /^(montante|valor|importancia|amount|montante \(eur\)|valor \(eur\)|montante eur)$/;
-const COL_SALDO = /^(saldo|saldo (contabilistico|disponivel|apos movimento)|balance)$/;
+const COL_SALDO = /^(saldo|saldo (contabilistico|disponivel|apos movimento|controlo)|balance)$/;
+const COL_TIPO = /^(tipo|tipo de movimento|d\/c|c\/d|natureza|sinal|debito\/credito|credito\/debito)$/;
 
 const celula = (v) => semAcentos(String(v ?? '')).toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -416,12 +486,16 @@ export function lerExtratoDeTabela(tabela, { aprendidas = {}, ano, nomesConhecid
       else if (c.cred == null && COL_CRED.test(t)) c.cred = j;
       else if (c.mont == null && COL_MONT.test(t)) c.mont = j;
       else if (c.saldo == null && COL_SALDO.test(t)) c.saldo = j;
+      else if (c.tipo == null && COL_TIPO.test(t)) c.tipo = j;
     });
     if (c.data != null && c.desc != null && (c.mont != null || c.deb != null || c.cred != null)) { cab = i; col = c; }
   }
   if (cab < 0) return montarExtrato(linhasTexto, [], { aprendidas, nomesConhecidos });
   const brutos = [];
-  for (const cels of tabela.slice(cab + 1)) {
+  // Se a coluna Montante nunca tem valores negativos, o sinal não diz nada: decide-se pelo saldo.
+  const linhasDados = tabela.slice(cab + 1);
+  const montanteComSinal = col.mont != null && linhasDados.some((cels) => (numeroCelula(cels[col.mont]) || 0) < 0);
+  for (const cels of linhasDados) {
     const data = dataCelula(cels[col.data], anoBase);
     const descricao = String(cels[col.desc] ?? '').replace(/\s+/g, ' ').trim();
     if (!data || !descricao) continue;
@@ -431,12 +505,18 @@ export function lerExtratoDeTabela(tabela, { aprendidas = {}, ano, nomesConhecid
     const cred = col.cred != null ? numeroCelula(cels[col.cred]) : null;
     if (deb) { valor = Math.abs(deb); tipo = 'debito'; } else if (cred) { valor = Math.abs(cred); tipo = 'credito'; } else if (col.mont != null) {
       const m = numeroCelula(cels[col.mont]);
-      if (m) { valor = Math.abs(m); tipo = m < 0 ? 'debito' : 'credito'; }
+      if (m) { valor = Math.abs(m); tipo = montanteComSinal ? (m < 0 ? 'debito' : 'credito') : null; }
+    }
+    if (col.tipo != null) {
+      const t = celula(cels[col.tipo]);
+      if (/^(d|db|deb|debito|-|saida|levantamento)/.test(t)) tipo = 'debito';
+      else if (/^(c|cr|cred|credito|\+|entrada|deposito)/.test(t)) tipo = 'credito';
     }
     if (!valor) continue;
-    brutos.push({ data, descricao, valor: arred(valor), tipo });
+    const saldo = col.saldo != null ? numeroCelula(cels[col.saldo]) : null;
+    brutos.push({ data, descricao, valor: arred(valor), tipo, saldo });
   }
-  return montarExtrato(linhasTexto.slice(0, cab + 1), brutos, { aprendidas, nomesConhecidos });
+  return montarExtrato(linhasTexto.slice(0, cab + 1), resolverTipos(brutos), { aprendidas, nomesConhecidos });
 }
 
 /** Um movimento já existe nas despesas se tiver a mesma data e o mesmo valor. */

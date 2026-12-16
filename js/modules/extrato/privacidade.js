@@ -58,6 +58,11 @@ export function identificarTitular(linhas, { nomesConhecidos = [] } = {}) {
       const n = pareceNome(nome[1].replace(RE_NIF, '').trim());
       if (n) nomes.add(n);
     }
+    // Cartas dos bancos: "EXMº SENHOR" / "EXMA SENHORA" numa linha e o nome na seguinte (Santander, CGD…).
+    if (/^exm[oaº]?\.?\s*\(?a?\)?\s*(senhor|senhora|sr|sra)\b/i.test(t)) {
+      const n = pareceNome(cabecalho[i + 1]);
+      if (n) nomes.add(n);
+    }
     const morada = t.match(ROTULO_MORADA);
     if (morada && morada[1].length >= 6) moradas.add(morada[1].trim());
     if (RE_CODIGO_POSTAL.test(t)) {
@@ -73,7 +78,9 @@ export function identificarTitular(linhas, { nomesConhecidos = [] } = {}) {
     const nif = t.match(ROTULO_NIF);
     if (nif && nifValido(nif[1])) nifs.add(nif[1]);
   });
-  return { nomes: [...nomes], moradas: [...moradas], nifs: [...nifs] };
+  const conhecidos = new Set(nomesConhecidos.map((n) => String(n || '').trim()));
+  // titular: só os nomes encontrados no próprio extrato (para reconhecer transferências entre contas tuas).
+  return { nomes: [...nomes], titular: [...nomes].filter((n) => !conhecidos.has(n)), moradas: [...moradas], nifs: [...nifs] };
 }
 
 /** Palavras dos nomes (sem acentos, maiúsculas, ≥ 3 letras) para encontrar o nome no meio do texto. */
@@ -117,7 +124,8 @@ export function removerDadosPessoais(texto, perfil = {}, { nomesSoltos = false, 
   // Nomes: sequências de 2+ palavras do nome do titular/casal (ou palavras soltas, se pedido).
   const palavras = palavrasDosNomes(perfil.nomes || []);
   if (palavras.size) {
-    const partes = t.split(/(\s+)/);
+    // Também separa por hífens e barras: "CORDEIRO-R26029312", "P/GONCALO".
+    const partes = t.split(/([\s\-/]+)/);
     const eNome = (p) => palavras.has(norm(p).replace(/[^A-Z']/g, ''));
     const marcar = new Array(partes.length).fill(false);
     for (let i = 0; i < partes.length; i += 2) {
@@ -129,7 +137,7 @@ export function removerDadosPessoais(texto, perfil = {}, { nomesSoltos = false, 
     }
     if (marcar.some(Boolean)) {
       removidos.add('nome');
-      t = partes.map((p, i) => (marcar[i] ? (/^\s+$/.test(p) ? '' : substituto) : p)).join('');
+      t = partes.map((p, i) => (marcar[i] ? (/^[\s\-/]+$/.test(p) ? '' : substituto) : p)).join('');
     }
   }
   t = t.replace(/[ \t]{2,}/g, ' ').replace(/^\s+|\s+$/gm, '');

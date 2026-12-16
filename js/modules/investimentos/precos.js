@@ -2,7 +2,12 @@
 //   cripto -> CoinGecko (API pública, deixa o browser ler diretamente);
 //   ações, ETF e fundos -> Yahoo Finance (através de proxies, porque o Yahoo não deixa o browser ler diretamente);
 //   câmbio -> Frankfurter (taxas do BCE), para converter USD/GBP/CHF… em euros.
-// Só se envia o símbolo (ex.: "VWCE.DE"), nunca quantidades nem valores.
+// Só se envia o símbolo (ex.: "VWCE.DE") e datas, nunca quantidades nem valores.
+//
+// Preço "ao minuto": um ETF europeu cota em várias bolsas. Milão, Amesterdão e a Xetra fecham às 17h30,
+// mas as bolsas alemãs regionais (Estugarda, Frankfurt, Berlim, Munique…) negociam até às 22h, como as
+// corretoras tipo Trade Republic. Por isso, quando há ISIN, pede-se o preço em várias bolsas em euros e
+// fica o mais recente.
 import { idCripto, pareceIsin } from './calculos.js';
 
 const PROXIES = [
@@ -11,6 +16,9 @@ const PROXIES = [
   (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
   (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
 ];
+
+/** Versão da escolha de bolsas: os investimentos com uma versão antiga voltam a procurar as bolsas. */
+export const FONTE_V = 2;
 
 async function json(url, { proxies = false, timeout = 9000 } = {}) {
   const tentativas = proxies ? PROXIES : [PROXIES[0]];
@@ -31,57 +39,189 @@ async function json(url, { proxies = false, timeout = 9000 } = {}) {
   throw erro || new Error('sem resposta');
 }
 
+const diaDe = (seg) => new Date(seg * 1000).toISOString().slice(0, 10);
+const segDe = (d) => Math.floor(new Date(`${d}T00:00:00Z`).getTime() / 1000);
+
 const cambios = new Map();
-/** Quantos euros vale 1 unidade da moeda (EUR = 1). */
-export async function paraEuros(moeda) {
-  const m = String(moeda || 'EUR').toUpperCase();
-  if (m === 'EUR') return 1;
-  if (cambios.has(m)) return cambios.get(m);
-  const r = await json(`https://api.frankfurter.app/latest?from=${encodeURIComponent(m)}&to=EUR`);
-  const taxa = Number(r?.rates?.EUR);
-  if (!(taxa > 0)) throw new Error(`sem câmbio ${m}`);
-  cambios.set(m, taxa);
-  return taxa;
-}
-
-/** ISIN -> símbolo da Yahoo (ex.: IE00BK5BQT80 -> VWCE.DE). */
-export async function simboloDoIsin(isin) {
-  const r = await json(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(isin)}&quotesCount=5&newsCount=0`, { proxies: true });
-  const quotes = r?.quotes || [];
-  // Prefere bolsas europeias em euros (Xetra, Amesterdão, Milão, Paris, Lisboa).
-  const preferida = quotes.find((q) => /\.(DE|AS|MI|PA|LS|F)$/.test(q.symbol)) || quotes[0];
-  return preferida?.symbol || '';
-}
-
-/** Cotação em euros de um ticker da Yahoo: { preco, moeda, variacaoDia (%) }. */
-export async function cotacaoBolsa(simbolo) {
-  const r = await json(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(simbolo)}?range=5d&interval=1d`, { proxies: true });
-  const meta = r?.chart?.result?.[0]?.meta;
-  let preco = Number(meta?.regularMarketPrice);
-  let moeda = meta?.currency || 'EUR';
-  const anterior = Number(meta?.chartPreviousClose ?? meta?.previousClose);
-  if (!(preco > 0)) throw new Error(`sem cotação para ${simbolo}`);
+/** Quantos euros vale 1 unidade da moeda (EUR = 1), hoje ou num dia (AAAA-MM-DD). */
+export async function paraEuros(moeda, dia = '') {
+  let m = String(moeda || 'EUR');
   let fator = 1;
   // A bolsa de Londres cota em pence (GBp / GBX).
-  if (moeda === 'GBp' || moeda === 'GBX') { fator = 0.01; moeda = 'GBP'; }
-  const taxa = (await paraEuros(moeda)) * fator;
-  const variacaoDia = anterior > 0 ? ((preco - anterior * 1) / anterior) * 100 : null;
-  preco *= taxa;
-  return { preco, moeda: meta?.currency || 'EUR', variacaoDia };
+  if (m === 'GBp' || m === 'GBX') { fator = 0.01; m = 'GBP'; }
+  m = m.toUpperCase();
+  if (m === 'EUR') return fator;
+  const chave = `${m}@${dia}`;
+  if (!cambios.has(chave)) {
+    const r = await json(`https://api.frankfurter.app/${dia || 'latest'}?from=${encodeURIComponent(m)}&to=EUR`);
+    const taxa = Number(r?.rates?.EUR);
+    if (!(taxa > 0)) throw new Error(`sem câmbio ${m}`);
+    cambios.set(chave, taxa);
+  }
+  return cambios.get(chave) * fator;
+}
+
+// Bolsas na Yahoo: sufixo -> nome curto. As alemãs regionais negociam até às 22h.
+const BOLSAS = {
+  SG: 'Estugarda', F: 'Frankfurt', BE: 'Berlim', MU: 'Munique', DU: 'Düsseldorf', HM: 'Hamburgo', HA: 'Hanôver',
+  DE: 'Xetra', AS: 'Amesterdão', MI: 'Milão', PA: 'Paris', LS: 'Lisboa', BR: 'Bruxelas', MC: 'Madrid', VI: 'Viena', L: 'Londres', SW: 'Suíça',
+};
+const ORDEM = ['SG', 'F', 'BE', 'MU', 'DE', 'DU', 'HM', 'HA', 'AS', 'MI', 'PA', 'LS', 'BR', 'MC', 'VI'];
+const sufixo = (s) => (String(s).match(/\.([A-Z]+)$/) || [])[1] || '';
+export const nomeBolsa = (s) => BOLSAS[sufixo(s)] || (sufixo(s) ? sufixo(s) : 'EUA');
+
+/**
+ * Dos resultados da pesquisa de um ISIN na Yahoo, os símbolos onde vale a pena pedir o preço:
+ * primeiro as bolsas alemãs (abertas até às 22h), depois as outras bolsas europeias em euros. No máximo 5.
+ */
+export function candidatosDoIsin(quotes = []) {
+  const simbolos = [...new Set(quotes.map((q) => q?.symbol).filter(Boolean))];
+  // O mesmo ticker existe nas várias bolsas alemãs (ex.: SXR8.DE, SXR8.SG, SXR8.F), mesmo que a pesquisa só mostre uma.
+  const alemao = simbolos.find((s) => ['DE', 'F', 'SG', 'BE', 'MU', 'DU', 'HM'].includes(sufixo(s)));
+  if (alemao) {
+    const base = alemao.replace(/\.[A-Z]+$/, '');
+    ['SG', 'F', 'DE'].forEach((x) => { if (!simbolos.includes(`${base}.${x}`)) simbolos.push(`${base}.${x}`); });
+  }
+  const europeus = simbolos.filter((s) => ORDEM.includes(sufixo(s))).sort((a, b) => ORDEM.indexOf(sufixo(a)) - ORDEM.indexOf(sufixo(b)));
+  const lista = europeus.length ? europeus : simbolos;
+  return lista.slice(0, 5);
+}
+
+/** ISIN -> símbolos da Yahoo (ex.: IE00B5BMR087 -> ["SXR8.SG", "SXR8.F", "SXR8.DE", "CSSPX.MI"]). */
+export async function simbolosDoIsin(isin) {
+  const r = await json(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(isin)}&quotesCount=15&newsCount=0`, { proxies: true });
+  return candidatosDoIsin(r?.quotes || []);
+}
+
+/**
+ * Lê a resposta do gráfico da Yahoo: preço atual, hora, moeda e o fecho do último dia de negociação
+ * antes de hoje (para a variação do dia; o "chartPreviousClose" de um gráfico de 5 dias é de há 5 dias).
+ */
+export function lerGrafico(resultado) {
+  const meta = resultado?.meta || {};
+  const preco = Number(meta.regularMarketPrice);
+  const hora = Number(meta.regularMarketTime) || 0;
+  const ts = resultado?.timestamp || [];
+  const fechos = resultado?.indicators?.quote?.[0]?.close || [];
+  const hoje = hora ? diaDe(hora) : '';
+  let anterior = null;
+  for (let k = ts.length - 1; k >= 0; k -= 1) {
+    if (diaDe(ts[k]) < hoje && Number(fechos[k]) > 0) { anterior = Number(fechos[k]); break; }
+  }
+  if (!anterior) anterior = Number(meta.previousClose) || null;
+  return {
+    preco,
+    hora,
+    moeda: meta.currency || 'EUR',
+    variacaoDia: anterior > 0 && preco > 0 ? ((preco - anterior) / anterior) * 100 : null,
+  };
+}
+
+/** Das cotações de várias bolsas, a mais recente (empate: a primeira da lista, a preferida). */
+export function maisRecente(cotacoes) {
+  return cotacoes.filter((c) => c && c.preco > 0).reduce((m, c) => (!m || c.hora > m.hora ? c : m), null);
+}
+
+async function cotacaoDeUm(simbolo) {
+  const r = await json(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(simbolo)}?range=5d&interval=1d`, { proxies: true });
+  const c = lerGrafico(r?.chart?.result?.[0]);
+  if (!(c.preco > 0)) throw new Error(`sem cotação para ${simbolo}`);
+  return { ...c, simbolo };
+}
+
+/**
+ * Cotação em euros: { preco, moeda, variacaoDia (%), hora (ms), simbolo, bolsa }.
+ * Com vários símbolos (a mesma coisa em várias bolsas) fica a cotação mais recente.
+ */
+export async function cotacaoBolsa(simbolos) {
+  const lista = (Array.isArray(simbolos) ? simbolos : [simbolos]).filter(Boolean);
+  const res = await Promise.all(lista.map((s) => cotacaoDeUm(s).catch(() => null)));
+  const c = maisRecente(res);
+  if (!c) throw new Error(`sem cotação para ${lista.join(', ')}`);
+  const taxa = await paraEuros(c.moeda);
+  return { preco: c.preco * taxa, moeda: c.moeda, variacaoDia: c.variacaoDia, hora: c.hora * 1000, simbolo: c.simbolo, bolsa: nomeBolsa(c.simbolo) };
+}
+
+/**
+ * Preço num dia a partir de uma série [{ d, p }] ordenada: o fecho desse dia; se a bolsa estava
+ * fechada (fim de semana, feriado), o do dia de negociação seguinte (é quando a compra acontece);
+ * se ainda não há, o último antes.
+ */
+export function precoNaData(serie, dia) {
+  if (!serie?.length) return null;
+  const depois = serie.find((p) => p.d >= dia);
+  if (depois && depois.d <= addDias(dia, 6)) return depois.p;
+  const antes = [...serie].reverse().find((p) => p.d <= dia);
+  return antes ? antes.p : depois?.p ?? null;
+}
+function addDias(d, n) {
+  const x = new Date(`${d}T12:00:00Z`);
+  x.setUTCDate(x.getUTCDate() + n);
+  return x.toISOString().slice(0, 10);
+}
+
+/** Série de fechos diários em euros de um símbolo da Yahoo entre duas datas. */
+async function serieBolsa(simbolo, desde, ate) {
+  const p1 = segDe(addDias(desde, -7));
+  const p2 = segDe(addDias(ate, 8));
+  const r = await json(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(simbolo)}?period1=${p1}&period2=${p2}&interval=1d`, { proxies: true });
+  const res = r?.chart?.result?.[0];
+  const ts = res?.timestamp || [];
+  const fechos = res?.indicators?.quote?.[0]?.close || [];
+  const moeda = res?.meta?.currency || 'EUR';
+  const taxa = await paraEuros(moeda, moeda === 'EUR' ? '' : desde);
+  return ts.map((t, k) => ({ d: diaDe(t), p: Number(fechos[k]) * taxa })).filter((x) => x.p > 0);
+}
+
+/** Série de preços diários em euros de uma cripto (CoinGecko só dá o último ano sem conta). */
+async function serieCripto(simbolo, desde) {
+  const id = idCripto(simbolo);
+  const de = Math.max(segDe(addDias(desde, -2)), Math.floor(Date.now() / 1000) - 364 * 86400);
+  const r = await json(`https://api.coingecko.com/api/v3/coins/${encodeURIComponent(id)}/market_chart/range?vs_currency=eur&from=${de}&to=${Math.floor(Date.now() / 1000)}`);
+  const porDia = new Map();
+  for (const [ms, p] of r?.prices || []) porDia.set(new Date(ms).toISOString().slice(0, 10), Number(p));
+  return [...porDia].map(([d, p]) => ({ d, p })).sort((a, b) => a.d.localeCompare(b.d));
+}
+
+/**
+ * Preço em euros de um investimento em cada um dos dias pedidos: { 'AAAA-MM-DD': preço }.
+ * Usado para calcular quantas unidades compraste com o dinheiro que puseste.
+ */
+export async function precosNosDias(inv, dias) {
+  const unicos = [...new Set(dias.filter(Boolean))].sort();
+  if (!unicos.length) return {};
+  let serie = [];
+  if (inv.tipo === 'cripto') serie = await serieCripto(inv.simbolo, unicos[0]);
+  else {
+    // Para o histórico, a Xetra (mais negociada) dá fechos mais fiáveis do que as bolsas regionais.
+    const lista = inv.simbolosYahoo || [];
+    const simbolo = lista.find((s) => s.endsWith('.DE')) || inv.simboloYahoo || lista[0] || String(inv.simbolo || '').trim().toUpperCase();
+    serie = await serieBolsa(simbolo, unicos[0], unicos[unicos.length - 1]);
+  }
+  return Object.fromEntries(unicos.map((d) => [d, precoNaData(serie, d)]).filter(([, p]) => p > 0));
+}
+
+/** Série de preços diários em euros de um investimento desde um dia até hoje (para o gráfico). */
+export async function serieDesde(inv, desde) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  if (inv.tipo === 'cripto') return serieCripto(inv.simbolo, desde);
+  const lista = inv.simbolosYahoo || [];
+  const simbolo = lista.find((s) => s.endsWith('.DE')) || inv.simboloYahoo || lista[0] || String(inv.simbolo || '').trim().toUpperCase();
+  return (await serieBolsa(simbolo, desde, hoje)).filter((p) => p.d >= desde);
 }
 
 /** Cotações em euros de várias cripto: { id: { preco, variacaoDia } }. */
 export async function cotacoesCripto(ids) {
   const unicos = [...new Set(ids.map(idCripto).filter(Boolean))];
   if (!unicos.length) return {};
-  const r = await json(`https://api.coingecko.com/api/v3/simple/price?ids=${unicos.map(encodeURIComponent).join(',')}&vs_currencies=eur&include_24hr_change=true`);
-  return Object.fromEntries(Object.entries(r || {}).map(([id, v]) => [id, { preco: Number(v.eur), variacaoDia: Number(v.eur_24h_change) }]));
+  const r = await json(`https://api.coingecko.com/api/v3/simple/price?ids=${unicos.map(encodeURIComponent).join(',')}&vs_currencies=eur&include_24hr_change=true&include_last_updated_at=true`);
+  return Object.fromEntries(Object.entries(r || {}).map(([id, v]) => [id, { preco: Number(v.eur), variacaoDia: Number(v.eur_24h_change), hora: Number(v.last_updated_at) * 1000 || Date.now() }]));
 }
 
 /**
  * Atualiza as cotações de uma lista de investimentos.
- * Devolve [{ id, campos }] com os campos a guardar (preco, variacaoDia, precoEm, simboloYahoo) e
- * { erros: [nome] } dos que falharam.
+ * Devolve { atualizacoes: [{ id, campos }], erros: [nome] }; os campos a guardar são preco, variacaoDia,
+ * precoEm (quando foi pedido), precoHora (hora da cotação), bolsa, simbolosYahoo e fonteV.
  */
 export async function atualizarCotacoes(lista) {
   const out = [];
@@ -92,7 +232,7 @@ export async function atualizarCotacoes(lista) {
       const precos = await cotacoesCripto(cripto.map((i) => i.simbolo));
       for (const i of cripto) {
         const p = precos[idCripto(i.simbolo)];
-        if (p?.preco > 0) out.push({ id: i.id, campos: { preco: p.preco, variacaoDia: Number.isFinite(p.variacaoDia) ? p.variacaoDia : null, precoEm: Date.now(), moeda: 'EUR' } });
+        if (p?.preco > 0) out.push({ id: i.id, campos: { preco: p.preco, variacaoDia: Number.isFinite(p.variacaoDia) ? p.variacaoDia : null, precoEm: Date.now(), precoHora: p.hora, bolsa: 'CoinGecko', moeda: 'EUR' } });
         else erros.push(i.nome);
       }
     } catch {
@@ -102,15 +242,25 @@ export async function atualizarCotacoes(lista) {
   const bolsa = lista.filter((i) => ['etf', 'acoes', 'fundo'].includes(i.tipo) && (i.simboloYahoo || i.simbolo));
   await Promise.all(bolsa.map(async (i) => {
     try {
-      let simbolo = i.simboloYahoo || String(i.simbolo).trim().toUpperCase();
+      const escrito = String(i.simbolo || '').trim().toUpperCase();
       const campos = {};
-      if (!i.simboloYahoo && pareceIsin(simbolo)) {
-        simbolo = await simboloDoIsin(simbolo);
-        if (!simbolo) throw new Error('ISIN não encontrado');
-        campos.simboloYahoo = simbolo;
+      let simbolos = i.fonteV === FONTE_V && i.simbolosYahoo?.length ? i.simbolosYahoo : null;
+      if (!simbolos) {
+        simbolos = pareceIsin(escrito) ? await simbolosDoIsin(escrito) : [escrito || i.simboloYahoo];
+        if (!simbolos.length) throw new Error('ISIN não encontrado');
+        Object.assign(campos, { simbolosYahoo: simbolos, fonteV: FONTE_V });
       }
-      const c = await cotacaoBolsa(simbolo);
-      out.push({ id: i.id, campos: { ...campos, preco: c.preco, moeda: c.moeda, variacaoDia: Number.isFinite(c.variacaoDia) ? c.variacaoDia : null, precoEm: Date.now() } });
+      const c = await cotacaoBolsa(simbolos);
+      out.push({ id: i.id, campos: {
+        ...campos,
+        simboloYahoo: c.simbolo,
+        bolsa: c.bolsa,
+        preco: c.preco,
+        moeda: c.moeda,
+        variacaoDia: Number.isFinite(c.variacaoDia) ? c.variacaoDia : null,
+        precoEm: Date.now(),
+        precoHora: c.hora || Date.now(),
+      } });
     } catch {
       erros.push(i.nome);
     }

@@ -14,13 +14,13 @@ import { sharedCol, sharedDoc } from '../../services/paths.js';
 import { lerExtratoDeTexto, lerExtratoDeTabela, lerCsv, marcarDuplicados, pedidoCategorias, promptCategorias, lerRespostaIa, nomeComerciante } from './ler.js';
 import { descreverRemovidos } from './privacidade.js';
 import { pedirJson } from '../../services/gemini.js';
-import { juntar, separar, opcoesAgrupadas } from '../financas/categorias.js';
+import { juntar, separar, opcoesAgrupadas, CATEGORIAS_ENTRADA, classificarEntrada } from '../financas/categorias.js';
 import { textoDoPdf, tabelaDoExcel, PdfProtegido } from './pdf.js';
 
 const MODAL = 'fin-extrato-modal';
 const MAX_PDF = 15 * 1024 * 1024;
 
-let ctx = { categorias: [], despesas: () => [], aprendidas: () => ({}), nomesAprendidos: () => ({}), aoImportar: () => {} };
+let ctx = { categorias: [], despesas: () => [], entradas: () => [], aprendidas: () => ({}), nomesAprendidos: () => ({}), aoImportar: () => {} };
 let estado = { fase: 'escolher', erro: '', nome: '', extrato: null, linhas: [], progresso: 0 };
 const CHAVE_IA = 'gn.extrato.ia';
 const usarIa = () => { try { return localStorage.getItem(CHAVE_IA) !== '0'; } catch { return true; } };
@@ -69,15 +69,17 @@ function desenhar() {
     return;
   }
   const { extrato, linhas } = estado;
-  const debitos = linhas.length;
-  const entradas = extrato.movimentos.filter((m) => m.tipo === 'credito').length;
+  const debitos = linhas.filter((l) => l.tipo === 'debito').length;
+  const entradas = linhas.length - debitos;
   const dup = linhas.filter((l) => l.duplicado).length;
+  const duvidas = linhas.filter((l) => l.duvida).length;
   const membros = memberOptions();
   render('fin-extrato-body', html`
     <div class="ext-topo">
       <span class="ext-topo__banco">${icon('file', 16)} ${extrato.banco || 'Extrato'}</span>
       ${extrato.periodo.inicio ? html`<span class="muted small">${isoToShort(extrato.periodo.inicio, false)} – ${isoToShort(extrato.periodo.fim || extrato.periodo.inicio)}</span>` : ''}
-      <span class="muted small">${debitos} despesa(s)${entradas ? ` · ${entradas} entrada(s) não contam` : ''}${dup ? ` · ${dup} já registada(s)` : ''}</span>
+      <span class="muted small">${debitos} gasto(s) · ${entradas} entrada(s)${dup ? ` · ${dup} já registado(s)` : ''}</span>
+      ${duvidas ? html`<span class="ext-aviso small">${icon('alert', 13)} ${duvidas} movimento(s) sem saldo para confirmar se é gasto ou entrada: confirma os marcados com "?" (toca em Gasto/Entrada para trocar).</span>` : ''}
     </div>
     <div class="ext-privacidade card glass-soft" id="ext-privacidade">${privacidadeTpl()}</div>
     ${membros.length > 1 ? html`
@@ -96,18 +98,27 @@ function desenhar() {
     </div>
     <div class="ext-lista">
       ${linhas.map((l, i) => html`
-        <div class="ext-linha ${l.incluir ? '' : 'is-off'}" id="ext-linha-${i}">
+        <div class="ext-linha ${l.incluir ? '' : 'is-off'} ${l.tipo === 'credito' ? 'is-entrada' : ''}" id="ext-linha-${i}">
           <label class="ext-linha__check"><input type="checkbox" ${l.incluir ? 'checked' : ''} data-change="fin:ext-toggle" data-i="${i}" aria-label="Importar ${l.comerciante}"></label>
           <span class="ext-linha__main">
             <input class="ext-linha__nome" value="${l.comerciante}" data-change="fin:ext-nome" data-i="${i}" aria-label="Nome da despesa" maxlength="60">
             <span class="record__meta">${l.data ? isoToShort(l.data, false) : 'sem data'} · ${l.descricao}</span>
             ${l.duplicado ? html`<span class="chip chip--warn ext-chip">Já registada</span>` : ''}
-            ${l.transferencia ? html`<span class="chip chip--muted ext-chip">Transferência / levantamento</span>` : ''}
-            <select class="input input--small ext-linha__cat" data-change="fin:ext-cat" data-i="${i}" aria-label="Categoria">
-              ${opcoesAgrupadas().map((g) => html`<optgroup label="${g.group}">${g.options.map((o) => html`<option value="${o.value}" ${o.value === l.cat ? 'selected' : ''}>${o.label}</option>`)}</optgroup>`)}
-            </select>
+            ${l.propria ? html`<span class="chip chip--muted ext-chip">Entre contas tuas: não conta</span>`
+    : l.transferencia && l.tipo !== 'credito' ? html`<span class="chip chip--muted ext-chip">Transferência / levantamento</span>` : ''}
+            <span class="ext-linha__acoes">
+              <button class="chip pressable ext-tipo ${l.tipo === 'credito' ? 'chip--accent' : 'chip--muted'}" data-action="fin:ext-tipo" data-i="${i}" aria-label="Trocar entre gasto e entrada">
+                ${icon(l.tipo === 'credito' ? 'trendUp' : 'trendDown', 12)} ${l.tipo === 'credito' ? 'Entrada' : 'Gasto'}${l.duvida ? ' ?' : ''}</button>
+              ${l.tipo === 'credito' ? html`
+                <select class="input input--small ext-linha__cat" data-change="fin:ext-cat-entrada" data-i="${i}" aria-label="Tipo de entrada">
+                  ${CATEGORIAS_ENTRADA.map((c) => html`<option value="${c.value}" ${c.value === l.catEntrada ? 'selected' : ''}>${c.label}</option>`)}
+                </select>` : html`
+                <select class="input input--small ext-linha__cat" data-change="fin:ext-cat" data-i="${i}" aria-label="Categoria">
+                  ${opcoesAgrupadas().map((g) => html`<optgroup label="${g.group}">${g.options.map((o) => html`<option value="${o.value}" ${o.value === l.cat ? 'selected' : ''}>${o.label}</option>`)}</optgroup>`)}
+                </select>`}
+            </span>
           </span>
-          <span class="record__value">${money(l.valor)}</span>
+          <span class="record__value ${l.tipo === 'credito' ? 'ext-valor--entrada' : ''}">${l.tipo === 'credito' ? '+' : '−'}${money(l.valor)}</span>
         </div>`)}
     </div>
     <div class="ext-rodape">
@@ -163,7 +174,10 @@ function atualizarBotao() {
   if (!btn) return;
   const sel = selecionadas();
   btn.disabled = !sel.length;
-  btn.textContent = sel.length ? `Importar ${sel.length} · ${money(sel.reduce((s, l) => s + l.valor, 0))}` : 'Nada selecionado';
+  const gastos = sel.filter((l) => l.tipo !== 'credito');
+  const entradas = sel.length - gastos.length;
+  btn.textContent = sel.length ? `Importar ${sel.length}` : 'Nada selecionado';
+  btn.title = `${gastos.length} gasto(s): ${money(gastos.reduce((s, l) => s + l.valor, 0))} · ${entradas} entrada(s)`;
 }
 
 /** Abre o PDF; se tiver palavra-passe pede-a (até 3 tentativas). Devolve null se o utilizador cancelar. */
@@ -220,14 +234,17 @@ async function processar(file) {
     }
     mostrarProgresso(1);
     if (!extrato.movimentos.length) throw new Error('Não encontrei movimentos neste ficheiro. Confirma que é o extrato de movimentos da conta (não o resumo).');
-    const debitos = extrato.movimentos.filter((m) => m.tipo === 'debito');
-    if (!debitos.length) throw new Error('O extrato só tem entradas de dinheiro, não há despesas para importar.');
     const nomes = ctx.nomesAprendidos();
-    const linhas = marcarDuplicados(debitos, ctx.despesas().filter((e) => e.tipo !== 'acerto'))
+    const existentes = [...ctx.despesas().filter((e) => e.tipo !== 'acerto'), ...ctx.entradas()];
+    const linhas = marcarDuplicados(extrato.movimentos, existentes)
       .map((m) => {
         const comerciante = nomes[m.chave] || m.comerciante;
         const cat = juntar(m.categoria, m.subcategoria);
-        return { ...m, comerciante, nomeSugerido: comerciante, cat, catSugerida: cat, incluir: !m.duplicado && !m.transferencia };
+        return {
+          ...m, comerciante, nomeSugerido: comerciante, cat, catSugerida: cat, catEntrada: classificarEntrada(m.descricao),
+          // Entre contas tuas (ex.: para a Wise ou a corretora) não é gasto nem rendimento: fica desmarcado.
+          incluir: !m.duplicado && !m.propria && (m.tipo === 'credito' || !m.transferencia),
+        };
       });
     estado = { ...estado, fase: 'rever', extrato, linhas, ia: { estado: usarIa() ? 'a-correr' : 'off', enviados: [] } };
     if (usarIa()) afinarComIa(estado);
@@ -299,6 +316,15 @@ async function importar(btn) {
     for (let i = 0; i < sel.length; i += 450) {
       const lote = writeBatch(db);
       sel.slice(i, i + 450).forEach((l, j) => {
+        if (l.tipo === 'credito') {
+          // Entradas (salário, reembolsos…) vão para "entradas": não contam como gastos nem entram em quem deve a quem.
+          lote.set(doc(sharedCol('entradas')), {
+            descricao: l.comerciante, valor: l.valor, categoria: l.catEntrada || 'outros', recebidoPor: quem,
+            data: l.data || new Date().toISOString().slice(0, 10), origem: 'extrato', descricaoBanco: l.descricao,
+            ...(l.chave ? { chave: l.chave } : {}), createdBy: session.uid, timestamp: agora + i + j,
+          });
+          return;
+        }
         const { categoria, subcategoria } = separar(l.cat);
         lote.set(doc(sharedCol('despesas')), {
           descricao: l.comerciante, valor: l.valor, categoria, subcategoria, pagoPor: quem, divisao: div,
@@ -316,6 +342,7 @@ async function importar(btn) {
     const nomes = {};
     estado.linhas.forEach((l) => {
       if (!l.chave || l.chave.length < 3) return;
+      if (l.tipo === 'credito') return;
       const confirmada = l.incluir || l.cat !== l.catSugerida;
       if (confirmada && (!l.transferencia || l.cat !== l.catSugerida) && aprendidas[l.chave] !== l.cat) novas[l.chave] = l.cat;
       if (!l.transferencia && l.chave.length >= 3 && l.comerciante && l.comerciante !== nomeComerciante(l.descricao)) nomes[l.chave] = l.comerciante;
@@ -328,7 +355,8 @@ async function importar(btn) {
     sel.forEach((l) => { const m = (l.data || '').slice(0, 7); if (m) meses[m] = (meses[m] || 0) + 1; });
     const mes = Object.entries(meses).sort((a, b) => b[1] - a[1])[0]?.[0];
     await closeModal(MODAL);
-    toast(`${sel.length} despesa(s) importada(s)`);
+    const nEntradas = sel.filter((l) => l.tipo === 'credito').length;
+    toast(`${sel.length - nEntradas} gasto(s)${nEntradas ? ` e ${nEntradas} entrada(s)` : ''} importado(s)`);
     ctx.aoImportar(mes);
   } finally {
     btn.disabled = false;
@@ -383,6 +411,28 @@ export const extratoActions = {
       if (j !== i && o.chave && o.chave === l.chave) {
         o.cat = value;
         const sel = document.querySelector(`[data-change="fin:ext-cat"][data-i="${j}"]`);
+        if (sel) sel.value = value;
+      }
+    });
+  },
+  'fin:ext-tipo': ({ data }) => {
+    const l = estado.linhas[Number(data.i)];
+    if (!l) return;
+    l.tipo = l.tipo === 'credito' ? 'debito' : 'credito';
+    l.duvida = false;
+    // Uma "entrada" que era transferência (ex.: MB WAY recebido) passa a contar ao trocar à mão.
+    l.incluir = !l.duplicado;
+    desenhar();
+  },
+  'fin:ext-cat-entrada': ({ value, data }) => {
+    const i = Number(data.i);
+    const l = estado.linhas[i];
+    if (!l) return;
+    l.catEntrada = value;
+    estado.linhas.forEach((o, j) => {
+      if (j !== i && o.tipo === 'credito' && o.chave && o.chave === l.chave) {
+        o.catEntrada = value;
+        const sel = document.querySelector(`[data-change="fin:ext-cat-entrada"][data-i="${j}"]`);
         if (sel) sel.value = value;
       }
     });

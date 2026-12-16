@@ -25,7 +25,7 @@ export const PAGINAS_PARTILHAVEIS = [
   { page: 'menu-calendario', label: 'Calendário', icon: 'calendar', colecoes: ['agenda'] },
   { page: 'menu-despensa', label: 'Despensa', icon: 'bag', colecoes: ['despensa', 'config/despensa'] },
   { page: 'menu-docs-casa', label: 'Documentos da casa', icon: 'file', colecoes: ['docs_casa'] },
-  { page: 'menu-financas', label: 'Finanças', icon: 'wallet', colecoes: ['despesas', 'contas_fixas', 'config/orcamento', 'config/categorias_extrato'] },
+  { page: 'menu-financas', label: 'Finanças', icon: 'wallet', colecoes: ['despesas', 'entradas', 'contas_fixas', 'config/orcamento', 'config/categorias_extrato'] },
   { page: 'menu-carros', label: 'Garagem', icon: 'car', colecoes: ['carros', 'carros_gastos'] },
   { page: 'menu-farmacia', label: 'Farmácia', icon: 'pill', colecoes: ['farmacia', 'tratamentos'] },
 ];

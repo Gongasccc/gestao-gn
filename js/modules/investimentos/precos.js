@@ -20,23 +20,31 @@ const PROXIES = [
 /** Versão da escolha de bolsas: os investimentos com uma versão antiga voltam a procurar as bolsas. */
 export const FONTE_V = 2;
 
+// O proxy que funcionou da última vez é o primeiro a tentar (os outros podem estar lentos ou bloqueados).
+let proxyBom = Number(globalThis.localStorage?.getItem('inv:proxy')) || 0;
+let ultimoErro = '';
+export const erroRecente = () => ultimoErro;
+
 async function json(url, { proxies = false, timeout = 9000 } = {}) {
-  const tentativas = proxies ? PROXIES : [PROXIES[0]];
-  let erro;
-  for (const via of tentativas) {
+  const ordem = proxies ? [proxyBom, ...PROXIES.keys()].filter((k, i, a) => a.indexOf(k) === i && PROXIES[k]) : [0];
+  const erros = [];
+  for (const k of ordem) {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeout);
+    const t = setTimeout(() => ctrl.abort(), k === 0 && proxies ? 4000 : timeout);
     try {
-      const r = await fetch(via(url), { signal: ctrl.signal });
+      const r = await fetch(PROXIES[k](url), { signal: ctrl.signal });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return JSON.parse(await r.text());
+      const dados = JSON.parse(await r.text());
+      if (proxies && k !== proxyBom) { proxyBom = k; try { globalThis.localStorage?.setItem('inv:proxy', String(k)); } catch { /* sem localStorage */ } }
+      return dados;
     } catch (e) {
-      erro = e;
+      erros.push(`${k === 0 ? 'direto' : new URL(PROXIES[k]('https://x.y')).hostname}: ${e.name === 'AbortError' ? 'sem resposta' : e.message}`);
     } finally {
       clearTimeout(t);
     }
   }
-  throw erro || new Error('sem resposta');
+  ultimoErro = erros.join('; ');
+  throw new Error(ultimoErro || 'sem resposta');
 }
 
 const diaDe = (seg) => new Date(seg * 1000).toISOString().slice(0, 10);
@@ -135,11 +143,34 @@ async function cotacaoDeUm(simbolo) {
  */
 export async function cotacaoBolsa(simbolos) {
   const lista = (Array.isArray(simbolos) ? simbolos : [simbolos]).filter(Boolean);
-  const res = await Promise.all(lista.map((s) => cotacaoDeUm(s).catch(() => null)));
+  // Um de cada vez (os proxies gratuitos bloqueiam muitos pedidos ao mesmo tempo). Se uma bolsa que
+  // negoceia até às 22h já deu um preço dos últimos 20 minutos, não vale a pena perguntar às outras.
+  const res = [];
+  for (const s of lista) {
+    const c = await cotacaoDeUm(s).catch(() => null);
+    if (c) res.push(c);
+    if (c && ['SG', 'F', 'BE', 'MU'].includes(sufixo(s)) && Date.now() / 1000 - c.hora < 20 * 60) break;
+  }
   const c = maisRecente(res);
-  if (!c) throw new Error(`sem cotação para ${lista.join(', ')}`);
+  if (!c) throw new Error(`sem cotação para ${lista.join(', ')} (${ultimoErro})`);
   const taxa = await paraEuros(c.moeda);
   return { preco: c.preco * taxa, moeda: c.moeda, variacaoDia: c.variacaoDia, hora: c.hora * 1000, simbolo: c.simbolo, bolsa: nomeBolsa(c.simbolo) };
+}
+
+/** Lê a resposta da justETF (plano B para ETF com ISIN quando a Yahoo não responde). */
+export function lerJustEtf(r) {
+  const preco = Number(r?.latestQuote?.raw);
+  const anterior = Number(r?.previousQuote?.raw);
+  const quando = r?.latestQuoteDate ? new Date(r.latestQuoteDate).getTime() : 0;
+  if (!(preco > 0)) return null;
+  return { preco, variacaoDia: anterior > 0 ? ((preco - anterior) / anterior) * 100 : null, hora: Number.isFinite(quando) && quando ? quando : Date.now() };
+}
+
+async function cotacaoJustEtf(isin) {
+  const r = await json(`https://www.justetf.com/api/etfs/${encodeURIComponent(isin)}/quote?locale=pt&currency=EUR&isin=${encodeURIComponent(isin)}`, { proxies: true });
+  const c = lerJustEtf(r);
+  if (!c) throw new Error('justETF sem preço');
+  return { ...c, moeda: 'EUR', simbolo: isin, bolsa: 'justETF' };
 }
 
 /**
@@ -240,30 +271,44 @@ export async function atualizarCotacoes(lista) {
     }
   }
   const bolsa = lista.filter((i) => ['etf', 'acoes', 'fundo'].includes(i.tipo) && (i.simboloYahoo || i.simbolo));
-  await Promise.all(bolsa.map(async (i) => {
+  // Um investimento de cada vez, pela mesma razão (proxies gratuitos).
+  for (const i of bolsa) {
+    const escrito = String(i.simbolo || '').trim().toUpperCase();
+    const isin = pareceIsin(escrito);
+    const campos = {};
     try {
-      const escrito = String(i.simbolo || '').trim().toUpperCase();
-      const campos = {};
       let simbolos = i.fonteV === FONTE_V && i.simbolosYahoo?.length ? i.simbolosYahoo : null;
-      if (!simbolos) {
-        simbolos = pareceIsin(escrito) ? await simbolosDoIsin(escrito) : [escrito || i.simboloYahoo];
-        if (!simbolos.length) throw new Error('ISIN não encontrado');
-        Object.assign(campos, { simbolosYahoo: simbolos, fonteV: FONTE_V });
+      if (!simbolos && isin) {
+        try {
+          simbolos = await simbolosDoIsin(escrito);
+          if (simbolos.length) Object.assign(campos, { simbolosYahoo: simbolos, fonteV: FONTE_V });
+        } catch { simbolos = null; }
+        // Pesquisa falhou: usa o que já se sabia, e volta a tentar a pesquisa da próxima vez.
+        if (!simbolos?.length) simbolos = [...new Set([...(i.simbolosYahoo || []), i.simboloYahoo].filter(Boolean))];
       }
-      const c = await cotacaoBolsa(simbolos);
+      if (!simbolos?.length) simbolos = [escrito || i.simboloYahoo];
+      let c;
+      try {
+        c = await cotacaoBolsa(simbolos);
+      } catch (e) {
+        if (!isin) throw e;
+        c = await cotacaoJustEtf(escrito).catch((e2) => { throw new Error(`${e.message} · plano B: ${e2.message}`); });
+      }
       out.push({ id: i.id, campos: {
         ...campos,
-        simboloYahoo: c.simbolo,
+        ...(c.simbolo !== escrito ? { simboloYahoo: c.simbolo } : {}),
         bolsa: c.bolsa,
         preco: c.preco,
         moeda: c.moeda,
         variacaoDia: Number.isFinite(c.variacaoDia) ? c.variacaoDia : null,
         precoEm: Date.now(),
         precoHora: c.hora || Date.now(),
+        erroPreco: null,
       } });
-    } catch {
+    } catch (e) {
       erros.push(i.nome);
+      out.push({ id: i.id, campos: { ...campos, erroPreco: String(e?.message || e).slice(0, 300), erroPrecoEm: Date.now() } });
     }
-  }));
+  }
   return { atualizacoes: out, erros };
 }

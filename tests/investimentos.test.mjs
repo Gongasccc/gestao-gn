@@ -125,3 +125,11 @@ test('preços: bolsas candidatas, cotação mais recente, fecho de ontem e preç
   assert.equal(precoNaData(serie, '2026-10-03'), 610); // fim de semana: compra no dia útil seguinte
   assert.equal(precoNaData(serie, '2026-12-01'), 610); // sem dados depois: o último
 });
+
+test('plano B justETF', async () => {
+  const { lerJustEtf } = await import('../js/modules/investimentos/precos.js');
+  const c = lerJustEtf({ latestQuote: { raw: 707.5 }, previousQuote: { raw: 700 }, latestQuoteDate: '2026-12-16' });
+  assert.equal(c.preco, 707.5);
+  assert.ok(Math.abs(c.variacaoDia - 1.0714) < 1e-3);
+  assert.equal(lerJustEtf({}), null);
+});

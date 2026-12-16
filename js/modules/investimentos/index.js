@@ -79,7 +79,7 @@ const lista = createRecordList({
     { name: 'planoDia', label: 'Dia do mês do plano', type: 'number', placeholder: 'ex: 2', get: (r) => r.plano?.dia ?? '' },
     { name: 'planoDesde', label: 'Plano começou em', type: 'date', get: (r) => r.plano?.desde ?? '' },
     { name: 'valorManual', label: 'Valor atual (€), se não houver preço automático', type: 'money', hint: 'Para PPR, fundos sem cotação, imobiliário… Atualiza quando vires o valor na app do banco.' },
-    { name: 'taxa', label: 'Taxa de juro anual bruta (%)', type: 'number', hint: 'Depósitos e certificados: a app calcula o valor com juros compostos.' },
+    { name: 'taxa', label: 'Taxa de juro anual bruta (%) — só depósitos e certificados', type: 'number', hint: 'A app calcula o valor com juros compostos. Nos ETF não é preciso (a comissão já está no preço).' },
     { name: 'plataforma', label: 'Onde está', placeholder: 'ex: Trade Republic, XTB, Degiro, Binance, CGD' },
     { name: 'notas', label: 'Notas', type: 'textarea' },
   ],
@@ -305,7 +305,7 @@ function desenharDetalhe() {
     precoMedio ? ['Preço médio de compra', money(precoMedio)] : null,
     ['Investido', money(tot.investido)],
     ['Valor atual', money(g.valor)],
-    Number(inv.taxa) > 0 ? ['Taxa anual bruta', `${String(inv.taxa).replace('.', ',')}%`] : null,
+    Number(inv.taxa) > 0 && t.auto === 'taxa' ? ['Taxa anual bruta', `${String(inv.taxa).replace('.', ',')}%`] : null,
     inv.simbolo ? ['ISIN / ticker', inv.simbolo] : null,
     inv.simboloYahoo && inv.simboloYahoo !== inv.simbolo ? ['Cotação usada', inv.simboloYahoo] : null,
     inv.plataforma ? ['Onde está', inv.plataforma] : null,
@@ -320,6 +320,7 @@ function desenharDetalhe() {
         <span>${g.investido ? varTpl(g.ganho, g.pct, ' desde o início') : ''}</span>
         ${Number.isFinite(inv.variacaoDia) && inv.variacaoDia !== null ? html`<span class="inv-var ${inv.variacaoDia >= 0 ? 'is-pos' : 'is-neg'}">${icon(inv.variacaoDia >= 0 ? 'trendUp' : 'trendDown', 13)} ${pctTxt(inv.variacaoDia / 100)} hoje</span>` : ''}
       </div>
+      ${inv.erroPreco && temPreco(inv) ? html`<span class="muted small inv-erro">${icon('alert', 13)} Último preço que não consegui ${inv.erroPrecoEm ? relativeTime(inv.erroPrecoEm) : ''}: ${inv.erroPreco}</span>` : ''}
       ${tot.porCalcular ? html`<span class="muted small">A calcular as unidades com o preço de cada dia…</span>` : ''}
     </div>
 

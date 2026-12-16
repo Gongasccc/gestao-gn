@@ -1,0 +1,9 @@
+{
+  "name": "nos-push",
+  "private": true,
+  "type": "module",
+  "description": "Envio automático das notificações push do Nós (corre no GitHub Actions).",
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}

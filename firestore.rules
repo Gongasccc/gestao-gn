@@ -17,11 +17,20 @@ service cloud.firestore {
         return signedIn() && request.auth.uid in household(hid).members;
       }
 
-      // ---------- Perfis (pesquisáveis por outros utilizadores autenticados) ----------
+      // ---------- Perfis: o perfil completo só o próprio vê ----------
       match /public/data/profiles/{uid} {
-        allow read: if signedIn();
+        allow read: if isSelf(uid);
         allow create, update: if isSelf(uid)
           && request.resource.data.uid == uid;
+        allow delete: if isSelf(uid);
+      }
+
+      // Cartão público mínimo (nome de utilizador e foto): é o que os outros veem e pesquisam.
+      match /public/data/perfis_min/{uid} {
+        allow read: if signedIn();
+        allow create, update: if isSelf(uid)
+          && request.resource.data.uid == uid
+          && request.resource.data.keys().hasOnly(['uid', 'username', 'searchName', 'avatarUrl']);
         allow delete: if isSelf(uid);
       }
 

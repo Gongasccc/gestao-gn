@@ -1,0 +1,71 @@
+/* Calendário, Despensa, Documentos da casa, Definições (backup, erros) e estado de sincronização. */
+
+/* Estado de sincronização */
+.offline-pill.is-sync { background: rgba(15, 23, 42, .92); }
+.offline-pill.is-sync i { background: #38BDF8; }
+.dialog__message { white-space: pre-line; }
+
+/* Calendário */
+.agenda-grelha { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 12px; }
+.agenda-sem { text-align: center; font-size: 11px; font-weight: 700; color: var(--text-muted); padding-bottom: 4px; }
+.agenda-dia {
+  aspect-ratio: 1; min-height: 38px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
+  border-radius: var(--radius-sm, 10px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  font-size: 14px; font-weight: 600; transition: background var(--dur, .2s);
+}
+.agenda-dia:hover { background: var(--soft-bg); }
+.agenda-dia.is-fora { opacity: .35; }
+.agenda-dia.is-hoje span { color: var(--accent); }
+.agenda-dia.is-sel { background: rgba(var(--accent-rgb), .14); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.agenda-pontos { display: flex; gap: 2px; height: 5px; font-style: normal; }
+.agenda-ponto { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.agenda-ponto--aniversario { background: var(--amber); }
+.agenda-ponto--consulta { background: #F43F5E; }
+.agenda-ponto--lembrete { background: #38BDF8; }
+.agenda-ev--aniversario .record__icon { color: var(--amber); }
+.agenda-ev--consulta .record__icon { color: #F43F5E; }
+.agenda-google { margin-top: 16px; }
+.agenda-google .desp-acoes { margin: 10px 0 0; }
+button.month-switch__label { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+
+/* Documentos da casa */
+.doc-estado { white-space: nowrap; font-size: 12px; }
+.doc-estado--over { color: #F43F5E; background: rgba(244, 63, 94, .12); border-color: rgba(244, 63, 94, .3); }
+.doc-estado--warn { color: var(--amber); background: rgba(var(--amber-rgb), .14); border-color: rgba(var(--amber-rgb), .3); }
+.doc-estado--soon { color: var(--amber); }
+.doc-estado--ok, .doc-estado--muted { color: var(--text-muted); }
+.rl-file { display: flex; align-items: center; justify-content: center; gap: 8px; overflow: hidden; }
+.rl-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Finanças: orçamento total */
+.fin-hero__budget { width: 100%; display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.fin-hero__budget:empty { display: none; }
+
+/* Despensa: tirar ao cozinhar */
+.desp-item--validade .desp-item__nome small { color: var(--amber); }
+.desp-uso { display: grid; grid-template-columns: auto 1fr 76px auto; align-items: center; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--hairline); }
+.desp-uso:last-child { border-bottom: 0; }
+.desp-uso__nome { display: flex; flex-direction: column; min-width: 0; }
+.desp-uso__nome small { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
+.desp-uso .input { padding: 8px; text-align: right; }
+
+/* Definições: registo de erros */
+.erros-lista { list-style: none; margin: 8px 0 0; padding: 0; max-height: 240px; overflow: auto; font-size: 12.5px; }
+.erros-lista li { padding: 8px 0; border-top: 1px solid var(--hairline); word-break: break-word; }
+.erros-lista small { display: block; color: var(--text-muted); font-size: 11px; }
+.erros-lista:empty { display: none; }
+/* Despensa */
+.desp-item { display: flex; align-items: center; gap: 10px; }
+.desp-item__nome { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.desp-item__nome strong { font-weight: 600; font-size: 14.5px; }
+.desp-item__nome small { font-size: 12px; color: var(--text-muted); }
+.desp-item--pouco .desp-item__nome small { color: var(--amber); }
+.desp-item--acabou .desp-item__nome small { color: #F43F5E; }
+.desp-step { display: inline-flex; align-items: center; gap: 2px; background: var(--soft-bg); border-radius: var(--radius-pill); padding: 2px; }
+.desp-step button { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: none; border: 0; color: inherit; cursor: pointer; font-size: 18px; }
+.desp-step button:active { transform: scale(.85); }
+.desp-step span { min-width: 26px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.desp-step span.bump { animation: pop var(--dur-slow) var(--ease-spring); }
+.desp-acoes { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.desp-acoes .btn { flex: 1 1 140px; font-size: 13px; padding-left: 10px; padding-right: 10px; }
+

@@ -4,8 +4,9 @@ import { icon } from '../core/icons.js';
 import { createScope, session } from '../core/state.js';
 import { relativeTime } from '../core/format.js';
 import { toast } from '../core/ui.js';
-import { onSnapshot, deleteDoc, setDoc, getDoc, writeBatch, db } from '../services/firebase.js';
-import { userCol, userDoc, otherUserDoc, profileDoc, snapToList } from '../services/paths.js';
+import { onSnapshot, deleteDoc, setDoc, writeBatch, db } from '../services/firebase.js';
+import { userCol, userDoc, otherUserDoc, snapToList } from '../services/paths.js';
+import { lerPerfilPublico } from '../services/perfil-publico.js';
 import { notifyUser } from '../services/notifications.js';
 import { setBadge } from '../navigation/sidebar.js';
 import { avatar } from '../components/avatar.js';
@@ -35,7 +36,7 @@ function alertarNovas(lista) {
   if (!ativas || !novas.length) return;
   if (document.visibilityState === 'visible' && currentPage() === 'menu-notificacoes') return;
   navigator.serviceWorker?.ready.then((reg) => Promise.all(novas.map((n) => reg.showNotification('Nós', {
-    body: n.texto, icon: 'assets/brand/nos-192.png', badge: 'assets/brand/nos-192.png', tag: `notif-${n.id}`, data: { page: 'menu-notificacoes' },
+    body: n.texto, icon: 'assets/brand/nos-192.png', badge: 'assets/brand/nos-192.png', tag: `notif-${n.id}`, data: { page: n.page || 'menu-notificacoes' },
   })))).catch(() => { novas.forEach((n) => { try { new Notification('Nós', { body: n.texto }); } catch { /* sem suporte */ } }); });
 }
 
@@ -60,7 +61,7 @@ function draw() {
         <span class="notif__time">${n.timestamp ? relativeTime(n.timestamp) : n.horaStr || ''}</span>
         <button class="icon-btn icon-btn--subtle" data-action="notif:delete" data-id="${n.id}" aria-label="Apagar">${icon('trash', 14)}</button>
       </div>
-      <div class="notif__body">${n.texto}</div>
+      <div class="notif__body ${n.page ? 'pressable' : ''}" ${n.page ? html`data-action="nav:go" data-page="${n.page}"` : ''}>${n.texto}</div>
     </div>`);
 
   render('notif-list', (requests.length || notifications.length)
@@ -100,10 +101,8 @@ export default {
       const req = requests.find((r) => r.id === data.id);
       if (!req) return;
       let theirAvatar = req.fromAvatar || '';
-      try {
-        const snap = await getDoc(profileDoc(req.fromUid));
-        if (snap.exists()) theirAvatar = snap.data().avatarUrl || '';
-      } catch { /* sem avatar */ }
+      const p = await lerPerfilPublico(req.fromUid).catch(() => null);
+      if (p?.avatarUrl) theirAvatar = p.avatarUrl;
       await setDoc(userDoc('friends', req.fromUid), { uid: req.fromUid, name: req.fromName, avatarUrl: theirAvatar, timestamp: Date.now() });
       await setDoc(otherUserDoc(req.fromUid, 'friends', session.uid), { uid: session.uid, name: session.name, avatarUrl: session.avatar || '', timestamp: Date.now() });
       await deleteDoc(userDoc('requests', req.id));

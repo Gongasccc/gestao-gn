@@ -7,7 +7,7 @@ import { session, emit } from '../core/state.js';
 import { modalTemplate, openModal, closeModal, confirmDialog, toast, withLoading } from '../core/ui.js';
 import { addDoc, updateDoc, deleteDoc, onSnapshot } from '../services/firebase.js';
 import { snapToList, storageScope } from '../services/paths.js';
-import { uploadDataUrl, removeFile } from '../services/storage.js';
+import { uploadDataUrl, removeFile, saveFile } from '../services/storage.js';
 import { photoPickerTpl, setPhoto, getPhoto } from './photo-picker.js';
 import { registarAtividade } from '../services/atividade.js';
 
@@ -59,6 +59,14 @@ export function createRecordList(cfg) {
       }
       case 'photo':
         return html`<div class="field">${photoPickerTpl(id, f.label, { maxSize: f.maxSize || 1400 })}</div>`;
+      case 'file': {
+        const atual = v && typeof v === 'object' ? v : null;
+        return html`<div class="field"><span class="field__label">${f.label}</span>
+          <label class="btn btn--glass btn--block pressable rl-file">${icon('upload', 16)} <span id="${id}-nome">${atual?.name || 'Escolher ficheiro (PDF ou foto)'}</span>
+            <input type="file" id="${id}" accept="${f.accept || 'image/*,application/pdf'}" hidden data-change="rl:file" data-list="${cfg.key}" data-field="${f.name}"></label>
+          ${atual?.url ? html`<a class="link small" href="${atual.url}" target="_blank" rel="noopener" download="${atual.name || 'documento'}">${icon('external', 14)} Abrir o atual</a>` : ''}
+          ${f.hint ? html`<span class="field__hint">${f.hint}</span>` : ''}</div>`;
+      }
       case 'checkbox':
         return html`<div class="setting-row"><span>${f.label}</span><label class="switch"><input type="checkbox" id="${id}" ${v ? 'checked' : ''}><span class="switch__track"></span></label></div>`;
       default: {
@@ -74,6 +82,7 @@ export function createRecordList(cfg) {
     for (const f of cfg.fields) {
       const el = byId(fieldId(f.name));
       if (f.type === 'photo') out[f.name] = getPhoto(fieldId(f.name));
+      else if (f.type === 'file') out[f.name] = state.ficheiros?.[f.name] || state.editing?.[f.name] || null;
       else if (f.type === 'checkbox') out[f.name] = !!el?.checked;
       else if (f.type === 'members') {
         const todos = el ? [...el.querySelectorAll('input')] : [];
@@ -107,6 +116,7 @@ export function createRecordList(cfg) {
 
   function openForm(rec = null, prefill = {}) {
     state.editing = rec;
+    state.ficheiros = {};
     byId(ids.title).textContent = rec ? (cfg.editTitle || 'Editar') : (cfg.addTitle || 'Adicionar');
     // f.get(rec): valor de um campo que não é guardado tal e qual (ex.: "categoria/subcategoria").
     render(ids.form, cfg.fields.map((f) => fieldTpl(f, rec ? (f.get ? f.get(rec) : rec[f.name]) : prefill[f.name])));
@@ -121,6 +131,7 @@ export function createRecordList(cfg) {
     let guardado = null;
     const missing = cfg.fields.find((f) => f.required && (data[f.name] === '' || data[f.name] == null));
     if (missing) return toast(`Preenche "${missing.label}".`, 'error');
+    let falhou = false;
     await withLoading(btn, async () => {
       for (const f of cfg.fields.filter((x) => x.type === 'photo')) {
         if (data[f.name]?.startsWith('data:')) {
@@ -129,11 +140,24 @@ export function createRecordList(cfg) {
           data[`${f.name}Path`] = up.path;
         }
       }
+      for (const f of cfg.fields.filter((x) => x.type === 'file')) {
+        const file = state.ficheiros?.[f.name];
+        if (file instanceof File) {
+          let up;
+          try { up = await saveFile(storageScope(), cfg.key, file); } catch (err) {
+            toast(err?.code === 'too-big' ? err.message : 'Não foi possível guardar o ficheiro.', 'error', 5000);
+            falhou = true;
+            return;
+          }
+          data[f.name] = { url: up.url, path: up.path || '', name: up.name, type: up.type || '', size: up.size || 0 };
+        }
+      }
       const payload = cfg.beforeSave ? cfg.beforeSave(data, state.editing) : data;
       if (state.editing) await updateDoc(cfg.docRef(state.editing.id), payload);
       else await addDoc(cfg.col(), { ...payload, createdBy: session.uid, timestamp: Date.now() });
       guardado = payload;
     });
+    if (falhou) return;
     // Atividade recente do grupo (ex.: "registou a despesa Jantar · 24,00 €").
     if (!state.editing && cfg.atividade) {
       const a = cfg.atividade(data);
@@ -142,7 +166,7 @@ export function createRecordList(cfg) {
     closeModal(ids.modal);
     if (!guardado) return;
     // afterSave pode mostrar a sua própria mensagem (ex.: "também mudei 4 despesas da mesma loja").
-    const msg = cfg.afterSave ? await cfg.afterSave(guardado, antes).catch((e) => { console.warn('[record-list] afterSave', e); return null; }) : null;
+    const msg = cfg.afterSave ? await Promise.resolve().then(() => cfg.afterSave(guardado, antes)).catch((e) => { console.warn('[record-list] afterSave', e); return null; }) : null;
     toast(msg || (antes ? 'Alterações guardadas' : (cfg.addedToast || 'Adicionado')));
   }
 
@@ -152,6 +176,7 @@ export function createRecordList(cfg) {
     const ok = await confirmDialog('Esta ação não pode ser desfeita.', { title: 'Apagar?', confirmLabel: 'Apagar', danger: true });
     if (!ok) return;
     await deleteDoc(cfg.docRef(rec.id));
+    try { cfg.onDelete?.(rec); } catch { /* nada */ }
     cfg.fields.filter((f) => f.type === 'photo').forEach((f) => rec[`${f.name}Path`] && removeFile(rec[`${f.name}Path`]).catch(() => {}));
     closeModal(ids.modal);
   }
@@ -201,4 +226,12 @@ registerActions({
   },
   'rl:save': ({ data, el }) => lists.get(data.list)?.save(el),
   'rl:delete': ({ data }) => lists.get(data.list)?.remove(),
+  'rl:file': ({ data, el }) => {
+    const l = lists.get(data.list);
+    const file = el.files?.[0];
+    if (!l || !file) return;
+    l.state.ficheiros = { ...(l.state.ficheiros || {}), [data.field]: file };
+    const nome = byId(`${el.id}-nome`);
+    if (nome) nome.textContent = file.name;
+  },
 });

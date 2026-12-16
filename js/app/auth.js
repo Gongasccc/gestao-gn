@@ -12,7 +12,8 @@ import {
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged,
   sendPasswordResetEmail, verifyBeforeUpdateEmail,
 } from '../services/firebase.js';
-import { profileDoc, loginDoc } from '../services/paths.js';
+import { profileDoc, loginDoc, perfilMinDoc } from '../services/paths.js';
+import { sincronizarPerfilPublico, cartaoDe } from '../services/perfil-publico.js';
 import { loadHousehold } from '../services/household.js';
 import { gruposDoPerfil } from '../services/espacos.js';
 import { emit } from '../core/state.js';
@@ -134,6 +135,7 @@ async function register(username, password) {
     avatarUrl: '',
     allowNotifications: false,
   });
+  await setDoc(perfilMinDoc(cred.user.uid), cartaoDe({ uid: cred.user.uid, username, avatarUrl: '' })).catch(() => {});
   if (email) {
     try { await setRecoveryEmail(email, username); } catch (err) { console.warn('[auth] email de recuperação', err); }
   }
@@ -182,7 +184,10 @@ function aplicarPerfil(user, p, { sincronizar = true } = {}) {
   session.name = p?.username || 'Utilizador';
   session.avatar = p?.avatarUrl || '';
   if (p?.theme) applyTheme(p.theme);
-  if (p && sincronizar) syncLoginEmail(user, p);
+  if (p && sincronizar) {
+    syncLoginEmail(user, p);
+    sincronizarPerfilPublico().catch(() => {});
+  }
 }
 
 /** Lê o perfil do servidor; se demorar, usa a cópia do Firestore no telemóvel. */

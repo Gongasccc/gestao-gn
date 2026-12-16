@@ -134,3 +134,37 @@ export default {
 - **Farmácia > Calendário de tomas**: 7 dias com anel de progresso e cumprimento por pessoa.
 - Sem rede aparece um aviso; o ícone da app tem atalhos (Android/computador) para Lista, Nova despesa e Tarefas (`./#<destino>`, ver `ATALHOS` em `js/main.js`).
 - As contas puras estão em `js/modules/juntos/logica.js` (testes em `tests/juntos.test.mjs`).
+
+## Chaves (js/config.js)
+
+`js/config.js` tem a chave VAPID (push) e o Client ID OAuth do Google (Calendário). São públicas.
+Vazias, as Definições e o Calendário dizem "não configurado" em vez de dar erro.
+
+## Notificações push
+
+- A app regista cada aparelho em `users/{uid}/push/{id}` (Definições > Notificações push; botão de teste).
+- O envio é feito pelo GitHub Actions (`.github/workflows/push.yml`, de 10 em 10 minutos) com
+  `scripts/push/enviar.mjs`: cria os avisos com antecedência (documentos 30/7/1 dias, calendário véspera
+  e dia, validades da despensa) e envia por push as notificações novas por ler.
+- Precisa do segredo `FIREBASE_SERVICE_ACCOUNT` no GitHub (Settings > Secrets and variables > Actions)
+  com o JSON de uma conta de serviço do projeto gestao-gn (Firebase > Definições > Contas de serviço >
+  Gerar nova chave privada). Sem ele, o trabalho não faz nada.
+- Avisos só uma vez: marca em `users/{uid}/avisos_enviados/{id}` (app e envio usam o mesmo id, `js/core/alertas.js`).
+
+## Calendário, Despensa e Documentos da casa
+
+- Calendário: `agenda` (nunca `eventos`, que a limpeza apaga). Exporta `.ics`; Google Calendar por pessoa
+  (Google Identity Services, `js/services/google-calendar.js`). Ecrã de consentimento em modo Teste:
+  cada conta Google tem de estar nos utilizadores de teste.
+- Despensa: `despensa` + `config/despensa`. Entra ao guardar uma fatura (evento `fatura:guardada`), sai ao
+  concluir uma receita (evento `receita:cozinhada`, com confirmação). Lógica em `js/modules/despensa/logica.js`.
+- Documentos da casa: `docs_casa` (nunca `documentos`/`garantias`). Ficheiros até ~900 KB sem Storage.
+
+## Privacidade, cópias e erros
+
+- Perfis: `public/data/profiles/{uid}` só o próprio lê; os outros veem `public/data/perfis_min/{uid}`
+  (username, searchName, avatarUrl). Exige as regras de `firestore.rules` publicadas.
+- Cópia de segurança (Definições): JSON e CSV (.zip). Repor valida o ficheiro e só cria o que falta.
+- Registo de erros: só no aparelho (`localStorage nos:erros`), sem dados pessoais (`limparTexto`).
+- Estado de sincronização: todas as escritas passam por `js/services/firebase.js` (`aoMudarSync`).
+- Orçamento: limite total opcional (`limites.total`); avisos 80%/100% marcados em `config/orcamento.avisos`.

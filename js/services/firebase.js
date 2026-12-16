@@ -14,20 +14,20 @@ export {
   verifyBeforeUpdateEmail,
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 
+import {
+  setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, addDoc as _addDoc,
+  writeBatch as _writeBatch, waitForPendingWrites,
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
+
 export {
   doc,
   getDoc,
   getDocFromCache,
-  setDoc,
-  updateDoc,
-  deleteDoc,
   onSnapshot,
   collection,
-  addDoc,
   getDocs,
   query,
   where,
-  writeBatch,
   arrayUnion,
   arrayRemove,
   orderBy,
@@ -91,3 +91,38 @@ export const db = initializeFirestore(app, {
 });
 export const auth = getAuth(app);
 export const APP_ID = 'gestao-gn-app';
+
+// ---------- Estado da sincronização ----------
+// Todas as escritas passam por aqui: enquanto houver alterações por chegar à nuvem o estado é
+// 'a-sincronizar'; quando o servidor confirma todas, passa a 'sincronizado' (ver js/core/offline.js).
+const ouvintesSync = new Set();
+let escritasPorConfirmar = 0;
+export const estadoSync = { estado: 'sincronizado', ultimo: Date.now() };
+export function aoMudarSync(fn) { ouvintesSync.add(fn); return () => ouvintesSync.delete(fn); }
+function avisarSync(estado) {
+  estadoSync.estado = estado;
+  if (estado === 'sincronizado') estadoSync.ultimo = Date.now();
+  ouvintesSync.forEach((fn) => { try { fn(estadoSync); } catch { /* nada */ } });
+}
+function marcarEscrita(promessa) {
+  escritasPorConfirmar += 1;
+  if (escritasPorConfirmar === 1) avisarSync('a-sincronizar');
+  waitForPendingWrites(db)
+    .catch(() => {})
+    .then(() => {
+      escritasPorConfirmar = Math.max(0, escritasPorConfirmar - 1);
+      if (!escritasPorConfirmar) avisarSync('sincronizado');
+    });
+  return promessa;
+}
+
+export const setDoc = (...a) => marcarEscrita(_setDoc(...a));
+export const updateDoc = (...a) => marcarEscrita(_updateDoc(...a));
+export const deleteDoc = (...a) => marcarEscrita(_deleteDoc(...a));
+export const addDoc = (...a) => marcarEscrita(_addDoc(...a));
+export function writeBatch(...a) {
+  const b = _writeBatch(...a);
+  const commit = b.commit.bind(b);
+  b.commit = () => marcarEscrita(commit());
+  return b;
+}

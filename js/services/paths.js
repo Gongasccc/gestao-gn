@@ -8,6 +8,9 @@ const root = ['artifacts', APP_ID];
 
 export const profileDoc = (uid = session.uid) => doc(db, ...root, 'public', 'data', 'profiles', uid);
 export const profilesCol = () => collection(db, ...root, 'public', 'data', 'profiles');
+/** Cartão público mínimo (nome de utilizador e foto): o que os outros podem ver e pesquisar. */
+export const perfilMinDoc = (uid = session.uid) => doc(db, ...root, 'public', 'data', 'perfis_min', uid);
+export const perfisMinCol = () => collection(db, ...root, 'public', 'data', 'perfis_min');
 
 /** Coleção dentro do utilizador: userCol('tarefas') ou userCol('carros', carId, 'pastas'). */
 export const userCol = (...segments) => collection(db, ...root, 'users', session.uid, ...segments);

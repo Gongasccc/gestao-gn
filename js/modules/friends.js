@@ -1,4 +1,5 @@
 // Amigos: pesquisa de utilizadores, pedidos e a minha rede.
+import { listarPerfisPublicos, cartaoDe } from '../services/perfil-publico.js';
 import { html, render, byId, emptyState, setText } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { createScope, session, emit } from '../core/state.js';
@@ -31,7 +32,13 @@ async function search(term) {
   const out = byId('friends-search-results');
   if (term.length < 2) { render(out, ''); return; }
   render(out, html`<div class="skeleton-row"></div><div class="skeleton-row"></div>`);
-  if (!profilesCache) profilesCache = snapToList(await getDocs(profilesCol()));
+  if (!profilesCache) {
+    // Só o cartão público (nome e foto). Enquanto as regras novas não estiverem publicadas, usa a lista antiga.
+    try { profilesCache = await listarPerfisPublicos(); } catch { profilesCache = null; }
+    if (!profilesCache?.length) {
+      try { profilesCache = snapToList(await getDocs(profilesCol())).map(cartaoDe); } catch { profilesCache = profilesCache || []; }
+    }
+  }
   const friendIds = new Set(friends.map((f) => f.uid));
   const results = profilesCache.filter((p) => p.uid !== session.uid && p.searchName?.includes(term));
   render(out, results.length

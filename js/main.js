@@ -16,6 +16,9 @@ import { garantirPartilhas } from './services/partilhas.js';
 import { cacheLocalAtiva } from './services/firebase.js';
 import { toast } from './core/ui.js';
 import { initOffline } from './core/offline.js';
+import { initErros } from './services/erros.js';
+import { renovarPush } from './services/push.js';
+import { limparAvisosVistos } from './services/avisos.js';
 
 const householdScope = createScope();
 
@@ -56,6 +59,7 @@ function startModules() {
 
 function stopModules() {
   householdScope.clear();
+  limparAvisosVistos();
   MODULES.forEach((mod) => {
     try { mod.stop?.(); } catch (err) { console.error(`[${mod.id}] stop`, err); }
   });
@@ -67,6 +71,11 @@ const ATALHOS = {
   'menu-notificacoes': { page: 'menu-notificacoes' },
   'menu-lista-compras': { page: 'menu-lista-compras', foco: 'lista-input' },
   'menu-tarefas': { page: 'menu-tarefas' },
+  'menu-calendario': { page: 'menu-calendario' },
+  'menu-despensa': { page: 'menu-despensa' },
+  'menu-docs-casa': { page: 'menu-docs-casa' },
+  'menu-financas': { page: 'menu-financas' },
+  'menu-definicoes': { page: 'menu-definicoes' },
   'nova-despesa': { page: 'menu-financas', clicar: '[data-action="rl:new"][data-list="despesas"]' },
 };
 function abrirAtalho(destino) {
@@ -80,6 +89,7 @@ function abrirAtalho(destino) {
   }, 350);
 }
 
+initErros({ aoMudarPagina: (fn) => on('route:change', fn) });
 initEvents();
 initUI();
 initOffline();
@@ -111,6 +121,8 @@ initAuth({
     navigate('menu-principal');
     // Aberta a partir de uma notificação do sistema (ex.: ./#menu-notificacoes) ou de um atalho do ícone.
     abrirAtalho(location.hash.slice(1));
+    // Renova o endereço de push deste aparelho (muda de vez em quando).
+    setTimeout(() => renovarPush(), 5000);
   },
   onLogout() {
     closeSidebar();

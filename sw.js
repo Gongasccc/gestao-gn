@@ -1,6 +1,6 @@
 // Service worker do Nós.
 // Estratégia: rede primeiro (para receber sempre a versão mais recente) e cache como reserva offline.
-const CACHE = 'ninho-shell-v34';
+const CACHE = 'ninho-shell-v35';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -34,6 +34,24 @@ self.addEventListener('fetch', (event) => {
       })
       .catch(() => caches.match(request).then((hit) => hit || caches.match('index.html'))),
   );
+});
+
+// Push (Firebase Cloud Messaging, mensagens só com dados): mostra sempre uma notificação
+// (o iPhone exige-o). O tag é o mesmo da notificação local, por isso não aparece repetida.
+self.addEventListener('push', (event) => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch { d = { data: { texto: event.data?.text() || '' } }; }
+  const dados = d.data || {};
+  const n = d.notification || {};
+  const titulo = dados.titulo || n.title || 'Nós';
+  const corpo = dados.texto || n.body || 'Tens uma notificação nova.';
+  event.waitUntil(self.registration.showNotification(titulo, {
+    body: corpo,
+    icon: 'assets/brand/nos-192.png',
+    badge: 'assets/brand/nos-192.png',
+    tag: dados.tag || undefined,
+    data: { page: dados.page || 'menu-notificacoes' },
+  }));
 });
 
 // Tocar numa notificação abre (ou foca) a app.

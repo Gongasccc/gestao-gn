@@ -5,8 +5,9 @@
 // Os dados pessoais (titular, IBAN, NIF, cartões, morada…) são retirados aqui, logo a seguir à leitura,
 // antes de qualquer coisa ser guardada ou enviada à IA (ver privacidade.js).
 import { identificarTitular, removerDadosPessoais } from './privacidade.js';
+import { VALORES_CATEGORIA, classificar, separar, juntar, descreverParaIa } from '../financas/categorias.js';
 
-export const CATEGORIAS_EXTRATO = ['casa', 'supermercado', 'restaurante', 'contas', 'transportes', 'saude', 'lazer', 'compras', 'viagens', 'outros'];
+export const CATEGORIAS_EXTRATO = VALORES_CATEGORIA;
 
 const arred = (n) => Math.round(n * 100) / 100;
 const semAcentos = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -244,24 +245,26 @@ export function chaveComerciante(texto) {
   return semAcentos(nomeComerciante(texto)).toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 2).join(' ');
 }
 
-const PALAVRAS = [
-  ['supermercado', /continente|pingo doce|lidl|auchan|intermarch|mercadona|minipre|aldi|froiz|e\.?leclerc|meu super|amanhecer|coviran|spar|mercearia|talho|padaria|celeiro|supermerc|hipermerc/],
-  ['restaurante', /restaur|cafe|snack|pastelaria|tasca|churrasq|marisq|sushi|mcdonald|burger|uber ?eats|glovo|bolt food|telepizza|pizza|kfc|starbucks|h3|vitaminas|padaria portuguesa|nicola|delta q|tgtg|too good/],
-  ['contas', /\bedp\b|endesa|goldenergy|iberdrola|galp energia|smas|aguas|indaqua|epal|\bmeo\b|nos comunica|\bnos\b|vodafone|\bdigi\b|nowo|seguro|fidelidade|ageas|tranquilidade|allianz|generali|liberty|condominio|comiss|imposto|manutencao de conta|\biuc\b|\bimi\b|autoridade tributaria|seg social|seguranca social/],
-  ['transportes', /galp|\bbp\b|repsol|prio|cepsa|\bshell\b|via verde|portagem|brisa|ascendi|estacion|parque|\bemel\b|cp comboios|comboios|metro|carris|\bstcp\b|fertagus|uber|bolt|cabify|free ?now|oficina|pneu|norauto|midas/],
-  ['saude', /farmac|clinica|hospital|cuf|lusiadas|luz saude|trofa saude|dentist|medic|otica|oculista|multiopticas|ginasio|fitness|holmes place|solinca|wells|analises|laboratorio/],
-  ['lazer', /netflix|spotify|disney|hbo|\bmax\b|prime video|apple\.com|itunes|google|youtube|playstation|xbox|steam|nintendo|cinema|cinemas|ticketline|blueticket|bilheteira|museu|teatro|\bbar\b|discoteca|bowling/],
-  ['compras', /amazon|zara|primark|fnac|worten|decathlon|h&m|pull|bershka|stradivarius|mango|shein|aliexpress|temu|el corte ingles|sport zone|perfumes|sephora|wells|douglas|radio popular|mediamarkt|staples|normal|tiger|action/],
-  ['viagens', /hotel|hostel|booking|airbnb|ryanair|\btap\b|easyjet|vueling|iberia|hertz|europcar|sixt|avis|expedia|rumbo|edreams|pousada/],
-  ['casa', /renda|ikea|leroy|\baki\b|bricomarche|maxmat|prestacao|habitacao|credito habit|jysk|conforama|moviflor|area|zara home|casa\b/],
-];
-
+/** Só a categoria principal (usado também na leitura de faturas). */
 export function categoriaPorPalavras(texto) {
-  const t = ` ${semAcentos(texto).toLowerCase()} `;
-  return PALAVRAS.find(([, re]) => re.test(t))?.[0] || 'outros';
+  return classificar(texto).categoria;
 }
 
 const RE_TRANSFERENCIA = /\b(lev(antamento)?|trf|transf(erencia)?|mb ?way|poupanca|cartao (de )?credito|pag(amento)? cartao|amortiz|aplicacao|deposito a prazo)\b/;
+
+/**
+ * Regra aprendida para uma loja: pela chave exata ("continente braga") ou, se não houver, pela
+ * primeira palavra quando todas as lojas aprendidas com essa palavra concordam
+ * (ensinaste "Continente Braga" -> o "Continente Porto" também fica certo).
+ */
+export function regraAprendida(chave, aprendidas = {}) {
+  if (!chave) return '';
+  if (aprendidas[chave]) return aprendidas[chave];
+  const primeira = chave.split(' ')[0];
+  if (primeira.length < 4) return '';
+  const iguais = Object.entries(aprendidas).filter(([k]) => k === primeira || k.startsWith(`${primeira} `)).map(([, v]) => v);
+  return iguais.length && iguais.every((v) => v === iguais[0]) ? iguais[0] : '';
+}
 
 /** Junta nome, chave, categoria (aprendida > palavras-chave) e se parece uma transferência. */
 export function categorizar(movimentos, aprendidas = {}) {
@@ -273,9 +276,11 @@ export function categorizar(movimentos, aprendidas = {}) {
       comerciante = /mb ?way/.test(t) ? 'MB WAY' : /lev/.test(t) ? 'Levantamento' : RE_TRANSFERENCIA.test(t) ? 'Transferência' : m.descricao;
     }
     const chave = chaveComerciante(m.descricao);
-    const categoria = aprendidas[chave] || categoriaPorPalavras(m.descricao);
-    const transferencia = RE_TRANSFERENCIA.test(semAcentos(m.descricao).toLowerCase()) && !aprendidas[chave];
-    return { ...m, comerciante, chave, categoria, transferencia };
+    // Regras aprendidas ("contas/luz" ou só "contas") têm prioridade sobre as palavras-chave.
+    const regra = regraAprendida(chave, aprendidas);
+    const { categoria, subcategoria } = regra ? separar(regra) : classificar(m.descricao);
+    const transferencia = RE_TRANSFERENCIA.test(semAcentos(m.descricao).toLowerCase()) && !regra;
+    return { ...m, comerciante, chave, categoria, subcategoria, transferencia };
   });
 }
 
@@ -465,7 +470,7 @@ export function textoSeguro(descricao) {
 export function pedidoCategorias(movimentos, aprendidas = {}) {
   const vistos = new Map();
   for (const m of movimentos) {
-    if (!m.chave || aprendidas[m.chave] || m.transferencia || vistos.has(m.chave)) continue;
+    if (!m.chave || regraAprendida(m.chave, aprendidas) || m.transferencia || vistos.has(m.chave)) continue;
     const texto = textoSeguro(m.descricao);
     if (texto.replace(/[^\p{L}]/gu, '').length >= 3) vistos.set(m.chave, texto);
   }
@@ -476,17 +481,22 @@ export function promptCategorias(itens) {
   return `Categoriza despesas de um casal em Portugal a partir do nome do comerciante que aparece no extrato bancário
 e dá um nome limpo e legível a cada comerciante (ex.: "Pd Braga Lamacaes" -> "Pingo Doce", "Wwwamazon Es" -> "Amazon",
 "Mcdonalds 0234" -> "McDonald's"). O nome deve ser a marca ou loja, sem localidades, códigos nem formas jurídicas.
-Categorias possíveis: ${CATEGORIAS_EXTRATO.join(', ')}.
-(casa = renda, prestação, mobília, bricolage; contas = luz, gás, água, telecomunicações, seguros, impostos, comissões;
+Categorias possíveis (categoria: subcategorias):
+${descreverParaIa()}
+(casa = renda, prestação, mobília, bricolage, limpezas; contas = luz, gás, água, telecomunicações, seguros, impostos, comissões;
+subscricoes = streaming, música, apps e serviços pagos todos os meses (Netflix, Spotify, iCloud, ChatGPT…);
 supermercado = supermercados e mercearias; restaurante = restaurantes, cafés, entregas de comida; transportes = combustível,
-portagens, estacionamento, transportes públicos, TVDE, oficina; saude = farmácias, clínicas, ginásio; lazer = streaming,
-subscrições digitais, cinema, espetáculos, bares; compras = roupa, eletrónica, lojas online; viagens = hotéis, voos, alojamento.)
-Se não souberes a categoria usa "outros"; se não souberes o nome, repete-o. Devolve APENAS JSON:
-{"itens": {"0": {"categoria": "supermercado", "nome": "Pingo Doce"}, "1": {"categoria": "lazer", "nome": "Netflix"}}} com o número de cada linha.
+portagens, estacionamento, transportes públicos, TVDE, oficina; saude = farmácias, clínicas, óticas, análises;
+pessoal = cabeleireiro, estética, perfumaria, ginásio; lazer = cinema, espetáculos, bares, jogos, livros;
+compras = roupa, eletrónica, lojas online; educacao = escolas, cursos, material escolar; animais = veterinário, rações, pet shops;
+viagens = hotéis, voos, alojamento, aluguer de carros.)
+Escolhe sempre a subcategoria mais provável. Se não souberes a categoria usa "outros"; se não souberes o nome, repete-o.
+Devolve APENAS JSON:
+{"itens": {"0": {"categoria": "supermercado", "subcategoria": "super", "nome": "Pingo Doce"}, "1": {"categoria": "subscricoes", "subcategoria": "video", "nome": "Netflix"}}} com o número de cada linha.
 ${itens.map((it, i) => `${i}: ${it.texto}`).join('\n')}`;
 }
 
-/** Converte a resposta da IA em { categorias: { chave: categoria }, nomes: { chave: nome } }. */
+/** Converte a resposta da IA em { categorias: { chave: "categoria/sub" }, nomes: { chave: nome } }. */
 export function lerRespostaIa(resposta, itens) {
   const categorias = {};
   const nomes = {};
@@ -494,8 +504,12 @@ export function lerRespostaIa(resposta, itens) {
   const antigas = resposta?.categorias || {};
   itens.forEach((it, i) => {
     const r = porItem[i] ?? porItem[String(i)];
-    const c = typeof r === 'string' ? r : r?.categoria ?? antigas[i] ?? antigas[String(i)];
-    if (CATEGORIAS_EXTRATO.includes(c)) categorias[it.chave] = c;
+    const bruto = typeof r === 'string' ? r : r?.categoria ?? antigas[i] ?? antigas[String(i)];
+    const [c, subDaCat] = String(bruto || '').split('/');
+    if (CATEGORIAS_EXTRATO.includes(c)) {
+      const s = separar(juntar(c, (typeof r === 'object' && r?.subcategoria) || subDaCat || ''));
+      categorias[it.chave] = juntar(s.categoria, s.subcategoria);
+    }
     const nome = typeof r === 'object' && r ? String(r.nome || '').replace(/\s+/g, ' ').trim() : '';
     // Só aceita nomes curtos e sem números (não deixa a IA "inventar" dados).
     if (nome && nome.length <= 40 && !/\d{3,}/.test(nome)) nomes[it.chave] = nome;

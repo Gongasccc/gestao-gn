@@ -15,6 +15,7 @@ import supermarkets from './supermarkets.js';
 import shopping from './shopping/index.js';
 import grupos from './grupos.js';
 import finances from './finances.js';
+import investimentos from './investimentos/index.js';
 import meals from './meals.js';
 import farmacia from './farmacia/index.js';
 import tasks from './tasks.js';
@@ -34,6 +35,7 @@ export const MODULES = [
   shopping,
   grupos,
   finances,
+  investimentos,
   meals,
   farmacia,
   juntos,

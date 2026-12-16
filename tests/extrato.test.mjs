@@ -14,7 +14,7 @@ test('colunas Débito/Crédito/Saldo: ignora saldos e distingue entradas', () =>
   const e = lerExtratoDeTexto(fixture('extrato-colunas'));
   assert.equal(e.banco, 'Caixa Geral de Depósitos');
   assert.deepEqual(resumo(e), [
-    '2026-10-03 debito 13.99 lazer',
+    '2026-10-03 debito 13.99 subscricoes',
     '2026-10-05 debito 45.3 supermercado',
     '2026-10-07 credito 1234.56 outros',
     '2026-10-10 debito 60 transportes',
@@ -43,7 +43,7 @@ test('formato inglês (€10.99) e datas por extenso', () => {
   const e = lerExtratoDeTexto(fixture('extrato-revolut'));
   assert.equal(e.banco, 'Revolut');
   assert.deepEqual(resumo(e), [
-    '2026-10-03 debito 10.99 lazer',
+    '2026-10-03 debito 10.99 subscricoes',
     '2026-10-05 debito 89.5 viagens',
     '2026-10-09 credito 100 outros',
   ]);

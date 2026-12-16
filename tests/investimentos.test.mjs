@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { valorAtual, ganho, resumoCarteira, comPonto, evolucaoCarteira, variacaoPeriodo, valorComTaxa, idCripto, pareceIsin } from '../js/modules/investimentos/calculos.js';
 
 test('valor atual: cotação x quantidade, juros ou manual', () => {
-  assert.equal(valorAtual({ tipo: 'etf', preco: 120.5, quantidade: 10, investido: 1000 }), 1205);
+  assert.equal(valorAtual({ tipo: 'etf', simbolo: 'VWCE.DE', preco: 120.5, quantidade: 10, investido: 1000 }), 1205);
   assert.equal(valorAtual({ tipo: 'etf', quantidade: 10, investido: 1000 }), 1000); // ainda sem preço
   assert.equal(valorAtual({ tipo: 'fundo', valorManual: 2300, investido: 2000 }), 2300);
   const umAno = new Date('2026-01-01T12:00').getTime() + 365 * 86400000;
@@ -13,8 +13,8 @@ test('valor atual: cotação x quantidade, juros ou manual', () => {
 
 test('ganho e resumo da carteira', () => {
   const lista = [
-    { tipo: 'etf', preco: 110, quantidade: 10, investido: 1000, variacaoDia: 10 },
-    { tipo: 'cripto', preco: 50, quantidade: 2, investido: 200 },
+    { tipo: 'etf', simbolo: 'VWCE.DE', preco: 110, quantidade: 10, investido: 1000, variacaoDia: 10 },
+    { tipo: 'cripto', simbolo: 'BTC', preco: 50, quantidade: 2, investido: 200 },
   ];
   assert.deepEqual(ganho(lista[0]), { investido: 1000, valor: 1100, ganho: 100, pct: 0.1 });
   const r = resumoCarteira(lista);
@@ -48,4 +48,80 @@ test('símbolos de cripto e ISIN', () => {
   assert.equal(idCripto('solana'), 'solana');
   assert.equal(pareceIsin('IE00BK5BQT80'), true);
   assert.equal(pareceIsin('VWCE.DE'), false);
+});
+
+test('reforços e plano: totais, unidades e valor', async () => {
+  const { totais, aportesEmFalta, datasDoPlano, aplicacoes, proximaDoPlano } = await import('../js/modules/investimentos/calculos.js');
+  // Plano de 80 € ao dia 2 desde outubro, sem compra inicial (como no Trade Republic).
+  const inv = { tipo: 'etf', simbolo: 'IE00B5BMR087', investido: 0, plano: { ativo: true, valor: 80, dia: 2, desde: '2026-10-02' }, aportes: [] };
+  assert.deepEqual(datasDoPlano(inv.plano, '2026-12-16'), ['2026-10-02', '2026-11-02', '2026-12-02']);
+  const novos = aportesEmFalta(inv, '2026-12-16');
+  assert.equal(novos.length, 3);
+  inv.aportes = novos;
+  assert.equal(aportesEmFalta(inv, '2026-12-16').length, 0);
+  // Mudar o dia do plano não repete meses.
+  assert.equal(aportesEmFalta({ ...inv, plano: { ...inv.plano, dia: 5 } }, '2026-12-16').length, 0);
+  assert.deepEqual(totais(inv), { investido: 240, quantidade: 0, porCalcular: true });
+  // Sem unidades ainda: vale o que se investiu.
+  assert.equal(valorAtual({ ...inv, preco: 700 }), 240);
+  // Unidades calculadas com o preço de cada dia: 80/640 + 80/700 + 80/720.
+  inv.aportes = inv.aportes.map((a, k) => ({ ...a, unidades: 80 / [640, 700, 720][k] }));
+  const t = totais(inv);
+  assert.equal(t.porCalcular, false);
+  assert.ok(Math.abs(t.quantidade - (0.125 + 0.114286 + 0.111111)) < 1e-5);
+  assert.equal(valorAtual({ ...inv, preco: 700 }), Math.round(700 * t.quantidade * 100) / 100);
+  assert.equal(ganho({ ...inv, preco: 700 }).investido, 240);
+  // Apagada uma do plano: fica marcada e não volta.
+  inv.aportes[0] = { ...inv.aportes[0], valor: 0, cancelado: true };
+  assert.equal(aportesEmFalta(inv, '2026-12-16').length, 0);
+  assert.equal(totais(inv).investido, 160);
+  assert.equal(aplicacoes(inv).length, 2);
+  assert.equal(proximaDoPlano(inv.plano, '2026-12-16'), '2027-01-02');
+  assert.equal(proximaDoPlano({ ...inv.plano, ativo: false }, '2026-12-16'), null);
+});
+
+test('compra inicial sem unidades + reforço manual', async () => {
+  const { totais } = await import('../js/modules/investimentos/calculos.js');
+  const inv = { tipo: 'etf', simbolo: 'VWCE.DE', investido: 1000, desde: '2026-01-10', preco: 120, aportes: [{ d: '2026-06-01', valor: 200, unidades: 2, origem: 'manual' }] };
+  // A inicial ainda sem unidades conta pelo valor; o reforço pelo preço.
+  assert.equal(valorAtual(inv), 1000 + 240);
+  assert.equal(totais(inv).porCalcular, true);
+  assert.equal(valorAtual({ ...inv, unidadesBase: 10 }), 1440);
+  // Escrever a quantidade à mão ganha às calculadas.
+  assert.equal(totais({ ...inv, quantidade: 9, unidadesBase: 10 }).quantidade, 11);
+  // Sem ticker não há preço automático: não fica "por calcular".
+  assert.equal(totais({ tipo: 'fundo', investido: 500 }).porCalcular, false);
+});
+
+test('evolução de um só investimento a partir dos preços', async () => {
+  const { evolucaoInvestimento } = await import('../js/modules/investimentos/calculos.js');
+  const inv = { tipo: 'etf', simbolo: 'X', investido: 100, desde: '2026-12-01', unidadesBase: 1, aportes: [{ d: '2026-12-03', valor: 50, unidades: 0.5, origem: 'manual' }] };
+  const serie = [{ d: '2026-11-30', p: 90 }, { d: '2026-12-01', p: 100 }, { d: '2026-12-02', p: 110 }, { d: '2026-12-03', p: 100 }];
+  assert.deepEqual(evolucaoInvestimento(inv, serie), [
+    { d: '2026-12-01', valor: 100, investido: 100 },
+    { d: '2026-12-02', valor: 110, investido: 100 },
+    { d: '2026-12-03', valor: 150, investido: 150 },
+  ]);
+});
+
+test('preços: bolsas candidatas, cotação mais recente, fecho de ontem e preço num dia', async () => {
+  const { candidatosDoIsin, maisRecente, lerGrafico, precoNaData, nomeBolsa } = await import('../js/modules/investimentos/precos.js');
+  const c = candidatosDoIsin([{ symbol: 'CSSPX.MI' }, { symbol: 'SXR8.DE' }, { symbol: 'CSPX.L' }]);
+  assert.deepEqual(c.slice(0, 3), ['SXR8.SG', 'SXR8.F', 'SXR8.DE']);
+  assert.ok(c.includes('CSSPX.MI'));
+  assert.equal(nomeBolsa('SXR8.SG'), 'Estugarda');
+  const m = maisRecente([{ simbolo: 'CSSPX.MI', preco: 700, hora: 100 }, { simbolo: 'SXR8.SG', preco: 707, hora: 200 }, null]);
+  assert.equal(m.simbolo, 'SXR8.SG');
+  // Hoje = 16 dez; o fecho de ontem (15 dez) é 700, não o de há 5 dias.
+  const dia = (d) => new Date(`${d}T16:00:00Z`).getTime() / 1000;
+  const r = lerGrafico({
+    meta: { regularMarketPrice: 707, regularMarketTime: dia('2026-12-16') + 3600, currency: 'EUR', chartPreviousClose: 650 },
+    timestamp: [dia('2026-12-10'), dia('2026-12-11'), dia('2026-12-14'), dia('2026-12-15'), dia('2026-12-16')],
+    indicators: { quote: [{ close: [650, 660, 690, 700, 707] }] },
+  });
+  assert.ok(Math.abs(r.variacaoDia - 1) < 1e-9);
+  const serie = [{ d: '2026-10-01', p: 600 }, { d: '2026-10-05', p: 610 }];
+  assert.equal(precoNaData(serie, '2026-10-01'), 600);
+  assert.equal(precoNaData(serie, '2026-10-03'), 610); // fim de semana: compra no dia útil seguinte
+  assert.equal(precoNaData(serie, '2026-12-01'), 610); // sem dados depois: o último
 });

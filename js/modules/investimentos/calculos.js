@@ -35,18 +35,134 @@ export function valorComTaxa(investido, taxa, desde, hoje = Date.now()) {
   return arred(investido * (1 + taxa / 100) ** anos);
 }
 
+export const aportesDe = (inv) => (Array.isArray(inv.aportes) ? inv.aportes : []).filter((a) => a && Number(a.valor) > 0);
+export const temPreco = (inv) => ['bolsa', 'cripto'].includes(tipoDe(inv.tipo).auto) && !!String(inv.simbolo || '').trim();
+
+/**
+ * Totais de um investimento: o valor inicial (investido/quantidade que escreveste) mais os reforços
+ * e as aplicações do plano automático. Se não escreveste a quantidade, calcula-a com o preço do dia
+ * da aplicação (unidadesBase / unidades de cada reforço, preenchidas pela atualização de preços).
+ */
+export function totais(inv) {
+  const aportes = aportesDe(inv);
+  const baseInv = Number(inv.investido) || 0;
+  const baseQ = Number(inv.quantidade) > 0 ? Number(inv.quantidade) : Number(inv.unidadesBase) || 0;
+  const investido = baseInv + aportes.reduce((s, a) => s + Number(a.valor), 0);
+  const quantidade = baseQ + aportes.reduce((s, a) => s + (Number(a.unidades) || 0), 0);
+  // Falta calcular unidades (a atualização de preços trata disso).
+  const porCalcular = temPreco(inv) && ((baseInv > 0 && !baseQ) || aportes.some((a) => !(Number(a.unidades) > 0)));
+  return { investido: arred(investido), quantidade: Math.round(quantidade * 1e6) / 1e6, porCalcular };
+}
+
 /** Valor atual de um investimento: cotação x quantidade, juro, ou o valor que escreveste. */
 export function valorAtual(inv, hoje = Date.now()) {
   const t = tipoDe(inv.tipo);
-  const q = Number(inv.quantidade) || 0;
-  if ((t.auto === 'bolsa' || t.auto === 'cripto') && Number(inv.preco) > 0 && q > 0) return arred(inv.preco * q);
-  if (t.auto === 'taxa' && Number(inv.taxa) > 0 && inv.desde) return valorComTaxa(Number(inv.investido) || 0, Number(inv.taxa), inv.desde, hoje);
-  if (Number(inv.valorManual) > 0) return arred(Number(inv.valorManual));
-  return arred(Number(inv.investido) || 0);
+  const { quantidade } = totais(inv);
+  const { investido } = totais(inv);
+  const aportes = aportesDe(inv);
+  if (temPreco(inv) && Number(inv.preco) > 0 && quantidade > 0) {
+    // Dinheiro cujas unidades ainda não se conhecem conta pelo valor investido.
+    const baseSemUnidades = Number(inv.quantidade) > 0 || Number(inv.unidadesBase) > 0 ? 0 : Number(inv.investido) || 0;
+    const semUnidades = aportes.filter((a) => !(Number(a.unidades) > 0)).reduce((s, a) => s + Number(a.valor), baseSemUnidades);
+    return arred(inv.preco * quantidade + semUnidades);
+  }
+  if (t.auto === 'taxa' && Number(inv.taxa) > 0 && inv.desde) {
+    return arred(valorComTaxa(Number(inv.investido) || 0, Number(inv.taxa), inv.desde, hoje)
+      + aportes.reduce((s, a) => s + valorComTaxa(Number(a.valor), Number(inv.taxa), a.d, hoje), 0));
+  }
+  if (Number(inv.valorManual) > 0) {
+    // Reforços feitos depois da última vez que escreveste o valor somam-se a ele.
+    const depois = aportes.filter((a) => !inv.valorManualEm || a.d > inv.valorManualEm).reduce((s, a) => s + Number(a.valor), 0);
+    return arred(Number(inv.valorManual) + depois);
+  }
+  return arred(investido);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Plano automático (ex.: 80 € todos os dias 2, como os planos de poupança do Trade Republic)
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/** Datas do plano (mensal, no dia escolhido) entre o início e hoje, inclusive. */
+export function datasDoPlano(plano, hoje) {
+  const dia = Math.min(28, Math.max(1, Number(plano?.dia) || 1));
+  if (!(Number(plano?.valor) > 0) || !plano?.desde) return [];
+  const out = [];
+  let [y, m] = plano.desde.split('-').map(Number);
+  for (let n = 0; n < 600; n += 1) {
+    const d = `${y}-${pad2(m)}-${pad2(dia)}`;
+    if (d > hoje) break;
+    if (d >= plano.desde) out.push(d);
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return out;
+}
+
+/** Aplicações do plano que já deviam ter acontecido e ainda não estão registadas. */
+export function aportesEmFalta(inv, hoje) {
+  const plano = inv.plano;
+  if (!plano?.ativo) return [];
+  // Um por mês: conta o mês (mudar o dia do plano não repete meses), incluindo os que apagaste.
+  const feitos = new Set((Array.isArray(inv.aportes) ? inv.aportes : []).filter((a) => a?.origem === 'plano' && a.d).map((a) => a.d.slice(0, 7)));
+  return datasDoPlano(plano, hoje).filter((d) => !feitos.has(d.slice(0, 7))).map((d) => ({ d, valor: Number(plano.valor), origem: 'plano', unidades: null }));
+}
+
+/** Próxima data do plano a partir de amanhã (ou null se não houver plano ativo). */
+export function proximaDoPlano(plano, hoje) {
+  if (!plano?.ativo || !(Number(plano.valor) > 0)) return null;
+  const dia = Math.min(28, Math.max(1, Number(plano.dia) || 1));
+  let [y, m] = hoje.split('-').map(Number);
+  for (let n = 0; n < 3; n += 1) {
+    const d = `${y}-${pad2(m)}-${pad2(dia)}`;
+    if (d > hoje && d >= (plano.desde || '')) return d;
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return null;
+}
+
+/**
+ * Todas as aplicações de um investimento por ordem: a inicial (se houver) e os reforços/plano.
+ * [{ d, valor, unidades, origem: 'inicial' | 'plano' | 'manual', idx (posição em aportes) }]
+ */
+export function aplicacoes(inv) {
+  const out = [];
+  if (Number(inv.investido) > 0) {
+    out.push({ d: inv.desde || '', valor: Number(inv.investido), unidades: Number(inv.quantidade) > 0 ? Number(inv.quantidade) : Number(inv.unidadesBase) || null, origem: 'inicial', idx: -1 });
+  }
+  (Array.isArray(inv.aportes) ? inv.aportes : []).forEach((a, idx) => {
+    if (a && Number(a.valor) > 0) out.push({ d: a.d, valor: Number(a.valor), unidades: Number(a.unidades) > 0 ? Number(a.unidades) : null, origem: a.origem === 'plano' ? 'plano' : 'manual', idx });
+  });
+  return out.sort((a, b) => (a.d || '').localeCompare(b.d || ''));
+}
+
+/**
+ * Evolução de um só investimento: com uma série de preços diários [{ d, p }] calcula, em cada dia,
+ * quanto valiam as unidades que tinhas nesse dia e quanto tinhas investido até aí.
+ * Sem série (ou sem unidades), usa o histórico guardado pela app.
+ */
+export function evolucaoInvestimento(inv, serie = []) {
+  const apps = aplicacoes(inv);
+  if (serie.length && apps.length && apps.some((a) => a.unidades)) {
+    const inicio = apps[0].d || serie[0].d;
+    return serie.filter((p) => p.d >= inicio).map((p) => {
+      let unidades = 0;
+      let investido = 0;
+      let semUnidades = 0;
+      for (const a of apps) {
+        if ((a.d || '') > p.d) continue;
+        investido += a.valor;
+        if (a.unidades) unidades += a.unidades; else semUnidades += a.valor;
+      }
+      return { d: p.d, valor: arred(unidades * p.p + semUnidades), investido: arred(investido) };
+    });
+  }
+  return (inv.historico || []).map((p) => ({ d: p.d, valor: p.v, investido: Number.isFinite(p.i) ? p.i : totais(inv).investido }));
 }
 
 export function ganho(inv, hoje) {
-  const investido = Number(inv.investido) || 0;
+  const { investido } = totais(inv);
   const valor = valorAtual(inv, hoje);
   return { investido, valor, ganho: arred(valor - investido), pct: investido ? (valor - investido) / investido : 0 };
 }
@@ -101,7 +217,7 @@ export function evolucaoCarteira(lista) {
       if (!pontos.length) continue;
       const p = pontos[pontos.length - 1];
       valor += p.v;
-      investido += Number.isFinite(p.i) ? p.i : Number(inv.investido) || 0;
+      investido += Number.isFinite(p.i) ? p.i : totais(inv).investido;
     }
     return { d, valor: arred(valor), investido: arred(investido) };
   });

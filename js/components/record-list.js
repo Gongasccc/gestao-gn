@@ -137,6 +137,9 @@ export function createRecordList(cfg) {
     let guardado = null;
     const missing = cfg.fields.find((f) => f.required && (data[f.name] === '' || data[f.name] == null));
     if (missing) return toast(`Preenche "${missing.label}".`, 'error');
+    // validate(data): devolve uma mensagem de erro, ou nada se estiver tudo bem.
+    const invalido = cfg.validate?.(data, state.editing);
+    if (invalido) return toast(invalido, 'error');
     let falhou = false;
     await withLoading(btn, async () => {
       for (const f of cfg.fields.filter((x) => x.type === 'photo')) {
@@ -241,7 +244,8 @@ registerActions({
     if (ev.target.closest('[data-action]:not([data-action="rl:edit"])')) return;
     const l = lists.get(data.list);
     const rec = l?.state.items.find((i) => i.id === data.id);
-    if (rec) l.openForm(rec);
+    // onOpen(rec): tocar no cartão abre outra coisa (ex.: uma página de detalhe) em vez do formulário.
+    if (rec) (l.cfg.onOpen ? l.cfg.onOpen(rec) : l.openForm(rec));
   },
   'rl:save': ({ data, el }) => lists.get(data.list)?.save(el),
   'rl:delete': ({ data }) => lists.get(data.list)?.remove(),

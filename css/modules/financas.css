@@ -167,3 +167,18 @@
 
 .toast--acao { pointer-events: auto; }
 .toast__acao { margin-left: auto; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; padding: 4px 6px; }
+
+/* Investimentos: página de detalhe */
+.inv-det { display: flex; flex-direction: column; gap: 14px; }
+.inv-det .eyebrow { display: inline-flex; align-items: center; gap: 6px; }
+.inv-det__lista { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px 18px; margin: 8px 0 0; }
+.inv-det__lista div { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--hairline); min-width: 0; }
+.inv-det__lista dt { font-size: 12px; color: var(--text-muted); }
+.inv-det__lista dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.inv-plano p { margin: 6px 0 0; }
+.inv-apps { display: flex; flex-direction: column; margin-top: 6px; }
+.inv-app { display: grid; grid-template-columns: 1fr auto 36px; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+.inv-app:last-child { border-bottom: 0; }
+.inv-app__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.inv-app__valor { font-variant-numeric: tabular-nums; }
+.inv-notas { white-space: pre-wrap; margin: 6px 0 0; }

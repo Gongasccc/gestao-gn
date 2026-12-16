@@ -4,6 +4,7 @@
 //   2. os dados pessoais (bloco do cliente, NIF, matrícula, morada, cartões…) são retirados do texto;
 //   3. só se faltar alguma coisa, a IA recebe esse texto limpo para completar (pode ser desligada).
 // Se a mesma despesa já veio do extrato (mesma data e valor), a fatura junta-se a ela em vez de duplicar.
+import { classificar } from '../financas/categorias.js';
 import { html, render, byId } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
 import { session } from '../../core/state.js';
@@ -224,6 +225,9 @@ async function guardar(btn) {
   if (!valor) { toast('Indica o valor da fatura.', 'error'); return; }
   const data = valorDe('ffat-data') || todayISO();
   const categoria = valorDe('ffat-cat') || 'outros';
+  // Subcategoria pelas palavras-chave, se baterem com a categoria escolhida (ex.: Galp -> Combustível).
+  const palpite = classificar(`${descricao} ${estado.fatura.emitente || ''}`);
+  const subcategoria = palpite.categoria === categoria ? palpite.subcategoria : '';
   const f = estado.fatura;
   const tipo = valorDe('ffat-tipo');
   const litros = numeroDe('ffat-litros');
@@ -240,12 +244,12 @@ async function guardar(btn) {
     const igual = byId('ffat-juntar')?.checked ? despesaIgual({ valor, data }) : null;
     if (igual) {
       await updateDoc(sharedDoc('despesas', igual.id), {
-        fatura, ...(combustivel ? { combustivel } : {}), ...(igual.origem === 'extrato' ? { descricao, categoria } : {}),
+        fatura, ...(combustivel ? { combustivel } : {}), ...(igual.origem === 'extrato' ? { descricao, categoria, subcategoria } : {}),
       });
       toast('Fatura junta à despesa que já estava registada');
     } else {
       await addDoc(sharedCol('despesas'), {
-        descricao, valor, categoria, data,
+        descricao, valor, categoria, subcategoria, data,
         pagoPor: valorDe('ffat-pago') || session.uid,
         divisao: session.members.length > 1 ? valorDe('ffat-div') || 'metade' : 'pagador',
         origem: 'fatura', fatura, ...(combustivel ? { combustivel } : {}),

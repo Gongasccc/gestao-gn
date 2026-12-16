@@ -14,6 +14,7 @@ import { sharedCol, sharedDoc } from '../../services/paths.js';
 import { lerExtratoDeTexto, lerExtratoDeTabela, lerCsv, marcarDuplicados, pedidoCategorias, promptCategorias, lerRespostaIa, nomeComerciante } from './ler.js';
 import { descreverRemovidos } from './privacidade.js';
 import { pedirJson } from '../../services/gemini.js';
+import { juntar, separar, opcoesAgrupadas } from '../financas/categorias.js';
 import { textoDoPdf, tabelaDoExcel, PdfProtegido } from './pdf.js';
 
 const MODAL = 'fin-extrato-modal';
@@ -103,7 +104,7 @@ function desenhar() {
             ${l.duplicado ? html`<span class="chip chip--warn ext-chip">Já registada</span>` : ''}
             ${l.transferencia ? html`<span class="chip chip--muted ext-chip">Transferência / levantamento</span>` : ''}
             <select class="input input--small ext-linha__cat" data-change="fin:ext-cat" data-i="${i}" aria-label="Categoria">
-              ${ctx.categorias.map((c) => html`<option value="${c.value}" ${c.value === l.categoria ? 'selected' : ''}>${c.label}</option>`)}
+              ${opcoesAgrupadas().map((g) => html`<optgroup label="${g.group}">${g.options.map((o) => html`<option value="${o.value}" ${o.value === l.cat ? 'selected' : ''}>${o.label}</option>`)}</optgroup>`)}
             </select>
           </span>
           <span class="record__value">${money(l.valor)}</span>
@@ -225,7 +226,8 @@ async function processar(file) {
     const linhas = marcarDuplicados(debitos, ctx.despesas().filter((e) => e.tipo !== 'acerto'))
       .map((m) => {
         const comerciante = nomes[m.chave] || m.comerciante;
-        return { ...m, comerciante, nomeSugerido: comerciante, categoriaSugerida: m.categoria, incluir: !m.duplicado && !m.transferencia };
+        const cat = juntar(m.categoria, m.subcategoria);
+        return { ...m, comerciante, nomeSugerido: comerciante, cat, catSugerida: cat, incluir: !m.duplicado && !m.transferencia };
       });
     estado = { ...estado, fase: 'rever', extrato, linhas, ia: { estado: usarIa() ? 'a-correr' : 'off', enviados: [] } };
     if (usarIa()) afinarComIa(estado);
@@ -263,13 +265,14 @@ async function afinarComIa(alvo) {
   let nomes = 0;
   alvo.linhas.forEach((l, i) => {
     const c = resposta.categorias[l.chave];
-    if (c && l.categoria === l.categoriaSugerida && c !== l.categoria) {
-      l.categoria = c;
+    // Só muda o que o utilizador ainda não mexeu à mão.
+    if (c && l.cat === l.catSugerida && c !== l.cat) {
+      l.cat = c;
       mudou += 1;
       const sel = document.querySelector(`[data-change="fin:ext-cat"][data-i="${i}"]`);
       if (sel) sel.value = c;
     }
-    if (c && l.categoria === l.categoriaSugerida) l.categoriaSugerida = c;
+    if (c && l.cat === l.catSugerida) l.catSugerida = c;
     const n = resposta.nomes[l.chave];
     if (n && l.comerciante === l.nomeSugerido && n !== l.comerciante) {
       l.comerciante = n;
@@ -296,21 +299,25 @@ async function importar(btn) {
     for (let i = 0; i < sel.length; i += 450) {
       const lote = writeBatch(db);
       sel.slice(i, i + 450).forEach((l, j) => {
+        const { categoria, subcategoria } = separar(l.cat);
         lote.set(doc(sharedCol('despesas')), {
-          descricao: l.comerciante, valor: l.valor, categoria: l.categoria, pagoPor: quem, divisao: div,
+          descricao: l.comerciante, valor: l.valor, categoria, subcategoria, pagoPor: quem, divisao: div,
           data: l.data || new Date().toISOString().slice(0, 10), origem: 'extrato', descricaoBanco: l.descricao,
+          ...(l.chave ? { chave: l.chave } : {}),
           createdBy: session.uid, timestamp: agora + i + j,
         });
       });
       await lote.commit();
     }
-    // Aprende as categorias que o casal corrigiu, para os próximos extratos.
-    // Aprende as categorias e os nomes que o casal corrigiu (e os nomes limpos pela IA), para os próximos extratos.
+    // Aprende a categoria de cada loja importada (confirmada por ti, corrigida à mão ou sugerida pela IA)
+    // e os nomes limpos, para o próximo extrato já vir certo sem perguntar outra vez à IA.
+    const aprendidas = ctx.aprendidas();
     const novas = {};
     const nomes = {};
     estado.linhas.forEach((l) => {
-      if (!l.chave) return;
-      if (l.categoria !== l.categoriaSugerida) novas[l.chave] = l.categoria;
+      if (!l.chave || l.chave.length < 3) return;
+      const confirmada = l.incluir || l.cat !== l.catSugerida;
+      if (confirmada && (!l.transferencia || l.cat !== l.catSugerida) && aprendidas[l.chave] !== l.cat) novas[l.chave] = l.cat;
       if (!l.transferencia && l.chave.length >= 3 && l.comerciante && l.comerciante !== nomeComerciante(l.descricao)) nomes[l.chave] = l.comerciante;
     });
     if (Object.keys(novas).length || Object.keys(nomes).length) {
@@ -345,8 +352,17 @@ export const extratoActions = {
   'fin:ext-recomecar': () => { estado = { fase: 'escolher', erro: '', nome: '', extrato: null, linhas: [], progresso: 0 }; desenhar(); },
   'fin:ext-ia': ({ el }) => definirIa(el.checked),
   'fin:ext-nome': ({ el, data }) => {
-    const l = estado.linhas[Number(data.i)];
-    if (l) l.comerciante = el.value.trim() || l.nomeSugerido;
+    const i = Number(data.i);
+    const l = estado.linhas[i];
+    if (!l) return;
+    l.comerciante = el.value.trim() || l.nomeSugerido;
+    // O mesmo nome para todos os movimentos da mesma loja.
+    estado.linhas.forEach((o, j) => {
+      if (j === i || !o.chave || o.chave !== l.chave) return;
+      o.comerciante = l.comerciante;
+      const inp = document.querySelector(`[data-change="fin:ext-nome"][data-i="${j}"]`);
+      if (inp) inp.value = l.comerciante;
+    });
   },
   'fin:ext-pago': ({ value }) => { pagoPor = value; },
   'fin:ext-div': ({ value }) => { divisao = value; },
@@ -361,11 +377,11 @@ export const extratoActions = {
     const i = Number(data.i);
     const l = estado.linhas[i];
     if (!l) return;
-    l.categoria = value;
-    // Aplica a mesma categoria aos outros movimentos do mesmo comerciante que ainda tinham a sugestão automática.
+    l.cat = value;
+    // A mesma categoria para todos os movimentos da mesma loja.
     estado.linhas.forEach((o, j) => {
-      if (j !== i && o.chave && o.chave === l.chave && o.categoria === o.categoriaSugerida) {
-        o.categoria = value;
+      if (j !== i && o.chave && o.chave === l.chave) {
+        o.cat = value;
         const sel = document.querySelector(`[data-change="fin:ext-cat"][data-i="${j}"]`);
         if (sel) sel.value = value;
       }

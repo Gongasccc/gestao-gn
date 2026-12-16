@@ -68,8 +68,9 @@ export async function ativarPush() {
     try { localStorage.setItem(CHAVE_LOCAL, id); } catch { /* sem armazenamento */ }
     return { ok: true, push: true };
   } catch (err) {
-    console.warn('[push] ativar', err?.code || err?.message || err);
-    return { ok: true, push: false, motivo: 'O push não ficou ativo neste aparelho (só avisos com a app aberta).' };
+    const codigo = String(err?.code || err?.name || 'erro').replace(/^messaging\//, '');
+    console.error('[push] ativar', err?.code || '', err?.message || err);
+    return { ok: true, push: false, motivo: `O push não ficou ativo neste aparelho (só avisos com a app aberta). Código: ${codigo}` };
   }
 }
 

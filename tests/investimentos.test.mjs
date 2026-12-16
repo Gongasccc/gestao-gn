@@ -133,3 +133,29 @@ test('plano B justETF', async () => {
   assert.ok(Math.abs(c.variacaoDia - 1.0714) < 1e-3);
   assert.equal(lerJustEtf({}), null);
 });
+
+test('atualização (igual na app e no servidor): preço, plano e unidades', async () => {
+  const { atualizarInvestimentos } = await import('../js/modules/investimentos/atualizar.js');
+  const antes = globalThis.fetch;
+  const ok = (o) => ({ ok: true, text: async () => JSON.stringify(o) });
+  globalThis.fetch = async (url) => {
+    if (url.includes('/search')) return ok({ quotes: [{ symbol: 'SXR8.DE' }] });
+    if (url.includes('period1')) {
+      const ts = []; const close = [];
+      for (let t = new Date('2026-09-28T12:00Z'); t <= new Date('2026-12-16T12:00Z'); t.setUTCDate(t.getUTCDate() + 1)) { ts.push(Math.floor(t.getTime() / 1000)); close.push(700); }
+      return ok({ chart: { result: [{ meta: { currency: 'EUR' }, timestamp: ts, indicators: { quote: [{ close }] } }] } });
+    }
+    if (!url.includes('SXR8.SG')) return { ok: false, status: 404, text: async () => '' };
+    return ok({ chart: { result: [{ meta: { currency: 'EUR', regularMarketPrice: 770, regularMarketTime: Math.floor(Date.now() / 1000) }, timestamp: [], indicators: { quote: [{ close: [] }] } }] } });
+  };
+  try {
+    const r = await atualizarInvestimentos([{ id: 'a', nome: 'S&P', tipo: 'etf', simbolo: 'IE00B5BMR087', investido: 0, plano: { ativo: true, valor: 70, dia: 2, desde: '2026-10-02' }, aportes: [] }], { hoje: '2026-12-16', origem: 'servidor' });
+    const c = r.atualizacoes[0].campos;
+    assert.equal(c.preco, 770);
+    assert.equal(c.precoPor, 'servidor');
+    assert.deepEqual(c.aportes.map((a) => a.unidades), [0.1, 0.1, 0.1]);
+    assert.deepEqual(c.historico, [{ d: '2026-12-16', v: 231, i: 210 }]);
+  } finally {
+    globalThis.fetch = antes;
+  }
+});

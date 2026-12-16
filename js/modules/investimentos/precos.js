@@ -25,14 +25,22 @@ let proxyBom = Number(globalThis.localStorage?.getItem('inv:proxy')) || 0;
 let ultimoErro = '';
 export const erroRecente = () => ultimoErro;
 
+// No servidor (Node) não há a limitação do browser, mas a Yahoo recusa pedidos sem um User-Agent de browser.
+const NO_SERVIDOR = typeof window === 'undefined';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+
+// Prazo total da atualização na app (para o botão não ficar minutos à espera de proxies lentos).
+let prazoGlobal = 0;
+
 async function json(url, { proxies = false, timeout = 9000 } = {}) {
+  if (prazoGlobal && Date.now() > prazoGlobal) throw new Error('demorou demasiado');
   const ordem = proxies ? [proxyBom, ...PROXIES.keys()].filter((k, i, a) => a.indexOf(k) === i && PROXIES[k]) : [0];
   const erros = [];
   for (const k of ordem) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), k === 0 && proxies ? 4000 : timeout);
     try {
-      const r = await fetch(PROXIES[k](url), { signal: ctrl.signal });
+      const r = await fetch(PROXIES[k](url), { signal: ctrl.signal, ...(NO_SERVIDOR ? { headers: { 'User-Agent': UA, Accept: 'application/json' } } : {}) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const dados = JSON.parse(await r.text());
       if (proxies && k !== proxyBom) { proxyBom = k; try { globalThis.localStorage?.setItem('inv:proxy', String(k)); } catch { /* sem localStorage */ } }
@@ -254,7 +262,16 @@ export async function cotacoesCripto(ids) {
  * Devolve { atualizacoes: [{ id, campos }], erros: [nome] }; os campos a guardar são preco, variacaoDia,
  * precoEm (quando foi pedido), precoHora (hora da cotação), bolsa, simbolosYahoo e fonteV.
  */
-export async function atualizarCotacoes(lista) {
+export async function atualizarCotacoes(lista, { prazo = 0 } = {}) {
+  prazoGlobal = prazo;
+  try {
+    return await atualizarCotacoesSemPrazo(lista);
+  } finally {
+    prazoGlobal = 0;
+  }
+}
+
+async function atualizarCotacoesSemPrazo(lista) {
   const out = [];
   const erros = [];
   const cripto = lista.filter((i) => i.tipo === 'cripto' && i.simbolo);

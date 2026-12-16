@@ -15,7 +15,8 @@ import {
   TIPOS, tipoDe, ganho, valorAtual, resumoCarteira, comPonto, evolucaoCarteira, variacaoPeriodo,
   totais, temPreco, aportesEmFalta, aplicacoes, evolucaoInvestimento, proximaDoPlano, pareceIsin,
 } from './calculos.js';
-import { atualizarCotacoes, precosNosDias, serieDesde, FONTE_V } from './precos.js';
+import { serieDesde } from './precos.js';
+import { atualizarInvestimentos, precisaPreco } from './atualizar.js';
 
 const scope = createScope();
 const PERIODOS = [{ id: 30, label: '1M' }, { id: 182, label: '6M' }, { id: 365, label: '1A' }, { id: 0, label: 'Tudo' }];
@@ -178,76 +179,35 @@ function desenhar() {
   byId('inv-evolucao').hidden = !items.length;
 }
 
-/** Calcula as unidades que faltam (dinheiro ÷ preço do dia da compra). Devolve os campos a mudar. */
-async function calcularUnidades(inv) {
-  if (!temPreco(inv) || !totais(inv).porCalcular) return {};
-  const aportes = (inv.aportes || []).map((a) => ({ ...a }));
-  const precisaBase = Number(inv.investido) > 0 && !(Number(inv.quantidade) > 0) && !(Number(inv.unidadesBase) > 0);
-  const dias = [...(precisaBase ? [inv.desde || todayISO()] : []), ...aportes.filter((a) => Number(a.valor) > 0 && !(Number(a.unidades) > 0)).map((a) => a.d)];
-  const precos = await precosNosDias(inv, dias);
-  const campos = {};
-  if (precisaBase && precos[inv.desde || todayISO()] > 0) campos.unidadesBase = arred6(Number(inv.investido) / precos[inv.desde || todayISO()]);
-  let mudou = false;
-  for (const a of aportes) {
-    if (Number(a.valor) > 0 && !(Number(a.unidades) > 0) && precos[a.d] > 0) {
-      a.unidades = arred6(Number(a.valor) / precos[a.d]);
-      a.preco = Math.round(precos[a.d] * 10000) / 10000;
-      mudou = true;
-    }
-  }
-  if (mudou) campos.aportes = aportes;
-  return campos;
-}
-
 /**
  * Vai buscar as cotações (ETF, ações, cripto), junta as aplicações do plano automático que já
- * aconteceram, calcula as unidades que faltam e regista o valor de hoje de cada investimento
- * (também dos que têm juros ou valor manual), para o gráfico da evolução.
+ * aconteceram, calcula as unidades que faltam e regista o valor de hoje de cada investimento.
+ * O servidor faz o mesmo de 10 em 10 minutos (scripts/push/precos.mjs), mesmo com a app fechada.
  */
 async function atualizar({ silencioso = false, forcar = false } = {}) {
   if (aAtualizar) return;
   const items = lista.items();
   if (!items.length) return;
-  const velhos = items.filter((i) => temPreco(i) && (forcar || Date.now() - (i.precoEm || 0) > VALIDADE_PRECO
-    || (pareceIsin(String(i.simbolo).trim().toUpperCase()) && i.fonteV !== FONTE_V)));
-  const pendentes = items.some((i) => totais(i).porCalcular || aportesEmFalta(i, todayISO()).length);
-  if (!forcar && Date.now() - ultimaTentativa < 60000 && (velhos.length || pendentes)) return;
+  const hoje = todayISO();
+  const velhos = items.filter((i) => precisaPreco(i, VALIDADE_PRECO));
+  const pendentes = items.some((i) => totais(i).porCalcular || aportesEmFalta(i, hoje).length);
+  if (!forcar && !velhos.length && !pendentes) return;
+  if (!forcar && Date.now() - ultimaTentativa < 60000) return;
   ultimaTentativa = Date.now();
   aAtualizar = true;
   desenhar();
   let erros = [];
   try {
-    const { atualizacoes, erros: e } = velhos.length ? await atualizarCotacoes(velhos) : { atualizacoes: [], erros: [] };
-    erros = e;
-    const porId = new Map(atualizacoes.map((u) => [u.id, u.campos]));
-    const hoje = todayISO();
-    await Promise.all(items.map(async (inv) => {
-      const campos = { ...(porId.get(inv.id) || {}) };
-      let junto = { ...inv, ...campos };
-      const novos = aportesEmFalta(junto, hoje);
-      if (novos.length) {
-        campos.aportes = [...(junto.aportes || []), ...novos].sort((x, y) => x.d.localeCompare(y.d));
-        junto = { ...junto, aportes: campos.aportes };
-      }
-      try {
-        const u = await calcularUnidades(junto);
-        Object.assign(campos, u);
-        junto = { ...junto, ...u };
-      } catch (err) {
-        console.warn('[investimentos] unidades', inv.nome, err);
-      }
-      const valor = valorAtual(junto);
-      const ultimo = (inv.historico || []).at(-1);
-      if (ultimo?.d === hoje && Math.abs(ultimo.v - valor) < 0.005 && !Object.keys(campos).length) return null;
-      return updateDoc(userDoc('investimentos', inv.id), { ...campos, historico: comPonto(inv.historico, hoje, valor, totais(junto).investido) });
-    }));
+    const r = await atualizarInvestimentos(items, { hoje, validade: VALIDADE_PRECO, forcar, prazo: Date.now() + 30000, origem: 'app', log: (m) => console.warn('[investimentos]', m) });
+    erros = r.erros;
+    await Promise.all(r.atualizacoes.map((u) => updateDoc(userDoc('investimentos', u.id), u.campos)));
   } catch (e) {
     console.warn('[investimentos] atualizar', e);
   } finally {
     aAtualizar = false;
     desenhar();
   }
-  if (erros.length && !silencioso) toast(`Não consegui o preço de: ${erros.join(', ')}. Confirma o ISIN/ticker ou põe o valor à mão.`, 'error');
+  if (erros.length && !silencioso) toast(`Não consegui o preço de: ${erros.join(', ')}. Vê o motivo no detalhe; o servidor volta a tentar de 10 em 10 minutos.`, 'error', 6000);
   else if (!silencioso) toast('Preços atualizados');
 }
 
@@ -411,7 +371,7 @@ export default {
       <div class="card glass" id="inv-distribuicao" hidden></div>
       ${lista.addButton('Adicionar investimento')}
       ${lista.template()}
-      <p class="muted small inv-nota">${icon('shield', 13)} Só tu vês os teus investimentos. Para os preços automáticos a app envia apenas o ticker (ex.: VWCE.DE), nunca quantidades nem valores. Os valores são indicativos.</p>`,
+      <p class="muted small inv-nota">${icon('shield', 13)} Os preços atualizam-se sozinhos de 10 em 10 minutos, mesmo com a app fechada. Só tu vês os teus investimentos. Para os preços automáticos a app envia apenas o ticker (ex.: VWCE.DE), nunca quantidades nem valores. Os valores são indicativos.</p>`,
     onEnter: () => { lista.draw(); desenhar(); if (lista.items().length) { primeiraCarga = true; atualizar({ silencioso: true }); } },
   }, {
     id: PAG_DET,

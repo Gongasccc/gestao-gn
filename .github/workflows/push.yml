@@ -1,4 +1,4 @@
-# Envia as notificações push do Nós e atualiza os preços dos investimentos com a app fechada (de 10 em 10 minutos).
+# Envia as notificações push do Nós com a app fechada (de 10 em 10 minutos).
 # Precisa do segredo FIREBASE_SERVICE_ACCOUNT (JSON de uma conta de serviço do projeto gestao-gn):
 # GitHub > Settings > Secrets and variables > Actions > New repository secret.
 # Sem o segredo, o trabalho termina sem fazer nada.
@@ -40,9 +40,3 @@ jobs:
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: node enviar.mjs
-      - name: Preços dos investimentos
-        if: ${{ !cancelled() && steps.segredo.outputs.ok == '1' }}
-        working-directory: scripts/push
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-        run: node precos.mjs

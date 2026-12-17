@@ -20,7 +20,8 @@ import { atualizarInvestimentos, precisaPreco } from './atualizar.js';
 
 const scope = createScope();
 const PERIODOS = [{ id: 30, label: '1M' }, { id: 182, label: '6M' }, { id: 365, label: '1A' }, { id: 0, label: 'Tudo' }];
-const VALIDADE_PRECO = 15 * 60 * 1000;
+const VALIDADE_PRECO = 2 * 60 * 1000;
+let relogio = null; // atualiza sozinho enquanto a página está aberta
 let periodo = 0;
 let aAtualizar = false;
 let ultimaTentativa = 0;
@@ -70,7 +71,7 @@ const lista = createRecordList({
     { name: 'nome', label: 'Nome', placeholder: 'ex: S&P 500, Vanguard FTSE All-World, Bitcoin, PPR', required: true },
     { name: 'tipo', label: 'Tipo', type: 'select', options: TIPOS, default: 'etf' },
     { name: 'simbolo', label: 'ISIN, ticker ou símbolo (para o preço automático)', placeholder: 'ex: IE00B5BMR087, VWCE.DE, AAPL, BTC',
-      hint: 'ETF/ações: o ISIN é o melhor (está na app da corretora) — a app procura o preço mais recente nas bolsas até às 22h. Cripto: BTC, ETH… Vazio = valor à mão.' },
+      hint: 'ETF/ações: usa o ISIN (está na app da corretora, ex.: IE00B5BMR087). Com ISIN o preço vem da LS Exchange, a bolsa do Trade Republic, e da Tradegate, até às 22h. Cripto: BTC, ETH… Vazio = valor à mão.' },
     { name: 'investido', label: 'Quanto puseste no início (€)', type: 'money', hint: 'Com comissões. Os reforços e o plano mensal juntam-se à parte. Se só tens o plano, deixa vazio.' },
     { name: 'desde', label: 'Data dessa compra', type: 'date', default: todayISO },
     { name: 'quantidade', label: 'Unidades compradas no início (opcional)', type: 'number', placeholder: 'calculado sozinho',
@@ -371,7 +372,7 @@ export default {
       <div class="card glass" id="inv-distribuicao" hidden></div>
       ${lista.addButton('Adicionar investimento')}
       ${lista.template()}
-      <p class="muted small inv-nota">${icon('shield', 13)} Os preços atualizam-se sozinhos de 10 em 10 minutos, mesmo com a app fechada. Só tu vês os teus investimentos. Para os preços automáticos a app envia apenas o ticker (ex.: VWCE.DE), nunca quantidades nem valores. Os valores são indicativos.</p>`,
+      <p class="muted small inv-nota">${icon('shield', 13)} Os preços atualizam-se sozinhos a cada minuto com a página aberta, e no servidor mesmo com a app fechada. Só tu vês os teus investimentos. Para os preços automáticos a app envia apenas o ticker (ex.: VWCE.DE), nunca quantidades nem valores. Os valores são indicativos.</p>`,
     onEnter: () => { lista.draw(); desenhar(); if (lista.items().length) { primeiraCarga = true; atualizar({ silencioso: true }); } },
   }, {
     id: PAG_DET,
@@ -417,8 +418,12 @@ export default {
   },
   start() {
     primeiraCarga = false;
+    clearInterval(relogio);
+    relogio = setInterval(() => {
+      if ([PAG_DET, 'menu-investimentos'].includes(currentPage()) && document.visibilityState === 'visible') atualizar({ silencioso: true });
+    }, 60 * 1000);
     lista.subscribe(scope);
   },
-  stop() { scope.clear(); },
+  stop() { scope.clear(); clearInterval(relogio); },
   lista,
 };

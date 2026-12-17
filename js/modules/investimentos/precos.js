@@ -222,6 +222,75 @@ async function serieCripto(simbolo, desde) {
   return [...porDia].map(([d, p]) => ({ d, p })).sort((a, b) => a.d.localeCompare(b.d));
 }
 
+// ---------------------------------------------------------------------------------------------
+// Fontes por ISIN (ETF e ações europeias), as mesmas que as corretoras alemãs usam:
+//  - LS Exchange (Lang & Schwarz) — é onde o Trade Republic executa, por isso o preço é igual ao da app
+//    deles. Só se consegue ler no servidor (não deixa o browser ler).
+//  - Tradegate — aberta até às 22h e deixa o browser ler diretamente (funciona no iPhone sem proxies).
+
+/** "1.234,56", "+0,80", 707.54 -> número. */
+export function numeroDe(v) {
+  if (typeof v === 'number') return v;
+  const t = String(v ?? '').trim().replace(/\s/g, '');
+  if (!t) return NaN;
+  return Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
+}
+
+/** Lê a resposta da Tradegate: { preco, variacaoDia } (o "close" é o fecho de ontem). */
+export function lerTradegate(r) {
+  const preco = numeroDe(r?.last);
+  const ontem = numeroDe(r?.close);
+  if (!(preco > 0)) return null;
+  return { preco, variacaoDia: ontem > 0 ? ((preco - ontem) / ontem) * 100 : numeroDe(r?.delta) };
+}
+
+export async function cotacaoTradegate(isin) {
+  const c = lerTradegate(await json(`https://www.tradegate.de/refresh.php?isin=${encodeURIComponent(isin)}`));
+  if (!c) throw new Error('Tradegate sem preço');
+  return { ...c, moeda: 'EUR', hora: Date.now(), simbolo: isin, bolsa: 'Tradegate' };
+}
+
+/**
+ * Lê o gráfico da LS Exchange: série diária [{ d, p }], o último preço (com a hora) e o fecho de ontem.
+ * O último ponto da série "history" é o preço de agora.
+ */
+export function lerLs(r) {
+  const series = Object.values(r?.series || {});
+  const hist = series.find((x) => x?.timeline === 'history') || series[series.length - 1];
+  const dados = (hist?.data || []).filter((x) => Array.isArray(x) && x[1] > 0);
+  if (!dados.length) return null;
+  const [ms, preco] = dados[dados.length - 1];
+  const ontem = Number((r?.info?.plotlines || []).find((x) => x.id === 'previousDay')?.value);
+  const porDia = new Map();
+  for (const [t, p] of dados) porDia.set(new Date(t).toISOString().slice(0, 10), Number(p));
+  return {
+    preco: Number(preco),
+    hora: Number(ms),
+    variacaoDia: ontem > 0 ? ((preco - ontem) / ontem) * 100 : null,
+    serie: [...porDia].map(([d, p]) => ({ d, p })),
+  };
+}
+
+const lsIds = new Map();
+async function lsInstrumento(isin) {
+  if (!lsIds.has(isin)) {
+    const r = await json(`https://www.ls-tc.de/_rpc/json/.lstc/instrument/search/main?q=${encodeURIComponent(isin)}&localeId=2`);
+    const id = (Array.isArray(r) ? r : []).find((x) => x.isin === isin)?.instrumentId;
+    if (!id) throw new Error('LS Exchange não tem este ISIN');
+    lsIds.set(isin, id);
+  }
+  return lsIds.get(isin);
+}
+
+/** Preço e histórico na LS Exchange (só no servidor). */
+export async function cotacaoLs(isin) {
+  if (!NO_SERVIDOR) throw new Error('LS Exchange só no servidor');
+  const id = await lsInstrumento(isin);
+  const c = lerLs(await json(`https://www.ls-tc.de/_rpc/json/instrument/chart/dataForInstrument?instrumentId=${id}`));
+  if (!c) throw new Error('LS Exchange sem preço');
+  return { ...c, moeda: 'EUR', simbolo: isin, bolsa: 'LS Exchange' };
+}
+
 /**
  * Preço em euros de um investimento em cada um dos dias pedidos: { 'AAAA-MM-DD': preço }.
  * Usado para calcular quantas unidades compraste com o dinheiro que puseste.
@@ -230,7 +299,11 @@ export async function precosNosDias(inv, dias) {
   const unicos = [...new Set(dias.filter(Boolean))].sort();
   if (!unicos.length) return {};
   let serie = [];
+  const isin = String(inv.simbolo || '').trim().toUpperCase();
   if (inv.tipo === 'cripto') serie = await serieCripto(inv.simbolo, unicos[0]);
+  else if (NO_SERVIDOR && pareceIsin(isin) && (await cotacaoLs(isin).then((c) => { serie = c.serie; return true; }).catch(() => false))) {
+    // série da LS Exchange (a mesma do Trade Republic)
+  } else if (inv.serieLs?.length && inv.serieLs[0].d <= unicos[0]) serie = inv.serieLs;
   else {
     // Para o histórico, a Xetra (mais negociada) dá fechos mais fiáveis do que as bolsas regionais.
     const lista = inv.simbolosYahoo || [];
@@ -244,6 +317,8 @@ export async function precosNosDias(inv, dias) {
 export async function serieDesde(inv, desde) {
   const hoje = new Date().toISOString().slice(0, 10);
   if (inv.tipo === 'cripto') return serieCripto(inv.simbolo, desde);
+  // Guardada pelo servidor (LS Exchange): não é preciso pedir nada.
+  if (inv.serieLs?.length && inv.serieLs[0].d <= desde) return inv.serieLs.filter((p) => p.d >= desde);
   const lista = inv.simbolosYahoo || [];
   const simbolo = lista.find((s) => s.endsWith('.DE')) || inv.simboloYahoo || lista[0] || String(inv.simbolo || '').trim().toUpperCase();
   return (await serieBolsa(simbolo, desde, hoje)).filter((p) => p.d >= desde);
@@ -294,6 +369,27 @@ async function atualizarCotacoesSemPrazo(lista) {
     const isin = pareceIsin(escrito);
     const campos = {};
     try {
+      // Com ISIN: LS Exchange no servidor (igual ao Trade Republic), Tradegate na app (lê-se sem proxies).
+      if (isin) {
+        const ordem = NO_SERVIDOR ? [cotacaoLs, cotacaoTradegate] : [cotacaoTradegate];
+        let c = null;
+        const falhas = [];
+        for (const f of ordem) {
+          try { c = await f(escrito); break; } catch (e) { falhas.push(e.message); }
+        }
+        if (c) {
+          const desde = [i.desde, ...(i.aportes || []).map((a) => a.d)].filter(Boolean).sort()[0] || '';
+          out.push({ id: i.id, campos: {
+            bolsa: c.bolsa, preco: c.preco, moeda: 'EUR',
+            variacaoDia: Number.isFinite(c.variacaoDia) ? c.variacaoDia : null,
+            precoEm: Date.now(), precoHora: c.hora || Date.now(), erroPreco: null,
+            // O servidor guarda o histórico diário desde a primeira compra (para o gráfico e as unidades na app).
+            ...(c.serie?.length ? { serieLs: c.serie.filter((p) => !desde || p.d >= addDias(desde, -10)).slice(-800) } : {}),
+          } });
+          continue;
+        }
+        ultimoErro = falhas.join(' · ');
+      }
       let simbolos = i.fonteV === FONTE_V && i.simbolosYahoo?.length ? i.simbolosYahoo : null;
       if (!simbolos && isin) {
         try {

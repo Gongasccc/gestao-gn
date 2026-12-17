@@ -1,0 +1,42 @@
+# Atualiza os preços dos investimentos com a app fechada (LS Exchange, a bolsa do Trade Republic).
+# De 10 em 10 minutos nos dias úteis das 7h às 23h (UTC) e de 3 em 3 horas ao fim de semana (cripto).
+# Usa o mesmo segredo FIREBASE_SERVICE_ACCOUNT das notificações.
+name: Preços dos investimentos
+
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 7-22 * * 1-5'
+    - cron: '17 */3 * * 0,6'
+  workflow_dispatch:
+
+concurrency:
+  group: precos
+  cancel-in-progress: false
+
+jobs:
+  precos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verificar segredo
+        id: segredo
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA" ]; then echo "Falta o segredo FIREBASE_SERVICE_ACCOUNT."; echo "ok=0" >> "$GITHUB_OUTPUT"; else echo "ok=1" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.segredo.outputs.ok == '1'
+      - uses: actions/setup-node@v4
+        if: steps.segredo.outputs.ok == '1'
+        with:
+          node-version: 20
+      - name: Instalar
+        if: steps.segredo.outputs.ok == '1'
+        working-directory: scripts/push
+        run: npm install --no-audit --no-fund --loglevel=error
+      - name: Atualizar preços
+        if: steps.segredo.outputs.ok == '1'
+        working-directory: scripts/push
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: node precos.mjs

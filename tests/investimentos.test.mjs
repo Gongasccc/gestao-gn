@@ -159,3 +159,20 @@ test('atualização (igual na app e no servidor): preço, plano e unidades', asy
     globalThis.fetch = antes;
   }
 });
+
+test('fontes por ISIN: Tradegate e LS Exchange', async () => {
+  const { numeroDe, lerTradegate, lerLs } = await import('../js/modules/investimentos/precos.js');
+  assert.equal(numeroDe('1.234,56'), 1234.56);
+  assert.equal(numeroDe('+0,80'), 0.8);
+  assert.equal(numeroDe(707.54), 707.54);
+  const t = lerTradegate({ bid: '704,40', last: 707.54, close: 692.42, delta: 2.18 });
+  assert.equal(t.preco, 707.54);
+  assert.ok(Math.abs(t.variacaoDia - 2.1836) < 1e-3);
+  const l = lerLs({
+    info: { plotlines: [{ id: 'previousDay', value: 692.52 }] },
+    series: { history: { timeline: 'history', data: [[Date.UTC(2026, 11, 15), 692.52], [Date.UTC(2026, 11, 16), 707.03], [Date.UTC(2026, 11, 16, 21, 59), 707.11]] } },
+  });
+  assert.equal(l.preco, 707.11);
+  assert.ok(Math.abs(l.variacaoDia - 2.1068) < 1e-3);
+  assert.deepEqual(l.serie, [{ d: '2026-12-15', p: 692.52 }, { d: '2026-12-16', p: 707.11 }]);
+});
